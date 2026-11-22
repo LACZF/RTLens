@@ -9,6 +9,7 @@
 import { test, afterEach } from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { Module } from 'node:module';
 
 import { vscode } from './vscodeStub';
@@ -196,6 +197,25 @@ test('surferPanel: buildHtml injects the host bridge and a loaded notification',
   assert.ok(html.includes('window.__surfer_host_api'), 'the WASM side gets the host postMessage handle');
   assert.ok(html.includes('window.vscode_show_open_dialog'), 'the WASM side gets the dialog helper');
   assert.match(html, /postMessage\s*\(\s*\{[^}]*["']loaded["']/s, 'the webview reports that it loaded');
+});
+
+test('surferPanel: buildHtml injects the vendored default config before waveform load', async () => {
+  const { mod, panel } = await showPanel();
+  const html = mod.buildHtml(TEMPLATE, panel.webview, EXT_URI);
+  const match = html.match(/window\.inject_message\(("(?:\\.|[^"\\])*")\);/);
+  assert.ok(match, 'the setup hooks inject a WASM message');
+  const wire = JSON.parse(match[1]) as unknown;
+  const parsed: unknown = JSON.parse(wire as string);
+  assert.ok(isRecord(parsed), 'the injected message is a JSON object');
+  const vendored = fs.readFileSync(
+    path.resolve(__dirname, '../../vendor/surfer/default_config.toml'),
+    'utf8',
+  );
+  assert.equal(parsed.SetConfigFromString, vendored);
+  assert.ok(
+    html.indexOf('window.inject_message(') < html.indexOf("postMessage({ command: 'loaded' })"),
+    'the config message is injected before the loaded notification',
+  );
 });
 
 test('surferPanel: buildHtml injects a CSP that trusts the webview source and wasm', async () => {

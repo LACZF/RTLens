@@ -9,7 +9,166 @@ type PanelWebviewOptions = vscode.WebviewOptions & { readonly retainContextWhenH
 /** Bundled Surfer runtime files whose references are rewritten to webview URIs. */
 const ASSETS = ['manifest.json', 'surfer_bg.wasm', 'surfer.js', 'sw.js', 'integration.js'] as const;
 
-/** Exposed to the WASM side: the host postMessage handle, the native file-dialog helper, and a loaded notification. */
+/**
+ * Default config compiled into the pinned Surfer source. The shipped WASM is a published
+ * prebuild and does not contain the submodule's local default-config commits, so the host
+ * has to apply this config before the first waveform is loaded. Keep byte-for-byte in sync
+ * with vendor/surfer/default_config.toml.
+ */
+const SURFER_DEFAULT_CONFIG = String.raw`default_variable_name_type = "Local"
+default_clock_highlight_type = "Line"
+snap_distance = 6
+theme = ""
+undo_stack_size = 50
+autoreload_files = "Ask"
+autoload_sibling_state_files = "Ask"
+animation_time = 0.1
+animation_enabled = true
+show_divider_text = false
+max_url_length = 65534
+
+[default_time_format]
+format = "No"
+show_space = true
+show_unit = true
+
+[layout]
+show_hierarchy = true
+show_menu = true
+show_toolbar = true
+show_ticks = true
+show_tooltip = true
+show_scope_tooltip = false
+show_overview = true
+show_statusbar = true
+show_variable_indices = true
+show_variable_direction = true
+show_default_timeline = true
+show_empty_scopes = false
+show_hierarchy_icons = false
+parameter_display_location = "Scopes"
+window_width = 1920
+window_height = 1080
+window_x_position = 0
+window_y_position = 0
+align_names_right = false
+hierarchy_style = "Tree"
+waveforms_text_size = 11.0
+waveforms_line_height = 16.0
+waveforms_gap = 2.5
+waveforms_line_height_multiples = [1, 2, 4, 8, 16]
+analog_waveform_multiplier = 4
+transactions_line_height = 30.0
+zoom_factors = [0.5, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 2.0, 2.5]
+default_zoom_factor = 1.0
+focus_highlight = "Off"
+move_focus_on_inserted_marker = true
+fill_high_values = true
+draw_vector_unknowns_as_line = false
+trace_style = "Default"
+transition_value = "Next"
+enable_time_offset = false
+
+[layout.toolbar.row]
+menu = 0
+files = 0
+copy = 0
+zoom = 0
+navigation = 0
+transitions = 0
+add_items = 0
+viewports = 0
+undo = 0
+cxxrtl = 0
+time = 0
+annotations = 0
+
+[layout.toolbar.visibility]
+menu = true
+files = true
+copy = true
+zoom = true
+navigation = true
+transitions = true
+add_items = true
+viewports = true
+undo = true
+cxxrtl = true
+time = true
+annotations = true
+
+[gesture]
+size = 300
+deadzone = 20
+background_radius = 1.35
+background_gamma = 0.75
+
+[gesture.mapping]
+north = "Cancel"
+south = "Cancel"
+west = "ZoomIn"
+east = "ZoomIn"
+northeast = "ZoomOut"
+northwest = "ZoomToFit"
+southeast = "GoToEnd"
+southwest = "GoToStart"
+
+[behavior]
+keep_during_reload = true
+file_history_size = 10
+arrow_key_bindings = "Edge"
+primary_button_drag_behavior= "Cursor"
+
+[wcp]
+autostart = false
+address = "127.0.0.1:54321"
+
+[plugin]
+# Maximum memory in MiB available to each WASM translator plugin
+max_memory_mib = 10
+
+[server]
+bind_address = "127.0.0.1"
+port = 8911
+
+[shortcuts]
+open_file = ["Command+O"]
+switch_file = ["Command+Shift+O"]
+undo = ["Command+Z", "U"]
+redo = ["Command+Shift+Z", "Command+Y"]
+toggle_side_panel = ["B"]
+toggle_toolbar = ["T"]
+goto_end = ["E"]
+goto_start = ["S"]
+goto_top = ["Home"]
+goto_bottom = ["End"]
+save_state_file = ["Command+S"]
+group_new = ["G"]
+item_focus = ["F"]
+select_all = ["Command+A"]
+select_toggle = ["A"]
+reload_waveform = ["R"]
+zoom_in = ["Plus", "Equals"]
+zoom_out = ["Minus"]
+ui_zoom_in = ["Command+Plus"]
+ui_zoom_out = ["Command+Minus"]
+scroll_up = ["PageUp"]
+scroll_down = ["PageDown"]
+delete_selected = ["Delete", "X"]
+marker_add = ["M"]
+toggle_menu = ["Alt+M"]
+show_command_prompt = ["Space"]
+rename_item = ["F2"]
+divider_add = ["D"]
+zoom_to_fit = ["Shift+F"]
+zoom_to_cursor = ["Shift+Z"]
+go_to_time = ["Command+G"]
+focus_variable_name_filter = ["V"]
+`;
+
+const SURFER_STARTUP_MESSAGE = JSON.stringify({ SetConfigFromString: SURFER_DEFAULT_CONFIG });
+
+/** Exposed to the WASM side: config, the host postMessage handle, the dialog helper, and a loaded notification. */
 const SETUP_HOOKS = `
 (function () {
   const vscode = acquireVsCodeApi();
@@ -18,6 +177,7 @@ const SETUP_HOOKS = `
     const filters = JSON.parse(filtersJson);
     vscode.postMessage({ command: 'showOpenDialog', kind: kind, filters: filters });
   };
+  window.inject_message(${JSON.stringify(SURFER_STARTUP_MESSAGE)});
   vscode.postMessage({ command: 'loaded' });
 }());
 `;
