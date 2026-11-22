@@ -4,6 +4,22 @@ set -euo pipefail
 # Installs dependencies required to rebuild Surfer WASM/runtime assets.
 # Idempotent: skips components that are already present.
 
+echo "surfer-wasm-deps: checking system build tools..."
+if ! command -v cc >/dev/null 2>&1 && ! command -v gcc >/dev/null 2>&1 && ! command -v clang >/dev/null 2>&1; then
+  echo "surfer-wasm-deps: no C linker/compiler found (cc/gcc/clang)." >&2
+  echo "trunk is installed via cargo and needs a system C toolchain." >&2
+  if command -v dnf >/dev/null 2>&1; then
+    echo "Install with: sudo dnf install -y gcc gcc-c++ make" >&2
+  elif command -v apt-get >/dev/null 2>&1; then
+    echo "Install with: sudo apt-get install -y build-essential" >&2
+  elif command -v yum >/dev/null 2>&1; then
+    echo "Install with: sudo yum install -y gcc gcc-c++ make" >&2
+  else
+    echo "Install a C compiler (gcc/clang) and make, then rerun make deps." >&2
+  fi
+  exit 1
+fi
+
 echo "surfer-wasm-deps: checking Rust toolchain..."
 if ! command -v cargo >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1; then
   if command -v rustup >/dev/null 2>&1; then
