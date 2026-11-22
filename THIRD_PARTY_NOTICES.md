@@ -29,9 +29,10 @@ rebuild instructions.
 
 Corresponding source: the upstream Surfer source is vendored as the pinned git
 submodule at `vendor/surfer`, commit
-`1c97734fed33d119a7308d94484825230b7effb3` (local patch on upstream
+`d57253e092ea0e2ab7c058262470bf0d494e31ab` (local patches on upstream
 `c2d17a6457bba6204143f3c6f7fd3c58cf893837` changing the variable-name default
-to `Local`; full history, not shallow), https://gitlab.com/surfer-project/surfer.git.
+to `Local` and the hierarchy style to `Tree`; full history, not shallow),
+https://gitlab.com/surfer-project/surfer.git.
 
 RTLens's own TypeScript/JavaScript source code remains licensed under the **MIT**
 license, as declared in `package.json`. The EUPL-1.2 applies only to the
