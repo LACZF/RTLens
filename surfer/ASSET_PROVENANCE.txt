@@ -28,6 +28,14 @@ and for future rebuilds; it carries a local config-default patch and is not the
 exact build input of these bytes. The published VSIX may have been built from a
 different commit or tag than the upstream base of the pin.
 
+Runtime config bridge
+---------------------
+The prebuilt WASM predates the pinned submodule's local default-config patch.
+RTLens does not change these bytes: src/vscode/surferPanel.ts injects the pinned
+vendor/surfer/default_config.toml as a SetConfigFromString message from the
+webview setup hooks before the waveform is loaded. This makes the Local
+variable-name and Tree hierarchy defaults effective in the shipped runtime.
+
 Files and SHA-256 (sha256sum format, hashes of the shipped files)
 -----------------------------------------------------------------
 d92d96486676cddebc2416242b754ea7f9df9730b8910210b2d44c13f32720d7  surfer/index.html
