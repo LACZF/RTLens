@@ -15,15 +15,17 @@ Source submodule
 ----------------
   Path           : vendor/surfer
   Repository     : https://gitlab.com/surfer-project/surfer.git
-  Pinned commit  : c2d17a6457bba6204143f3c6f7fd3c58cf893837
+  Pinned commit  : 1c97734fed33d119a7308d94484825230b7effb3
+  Local patch    : default_variable_name_type = Local (on upstream
+                   c2d17a6457bba6204143f3c6f7fd3c58cf893837)
 
 IMPORTANT: the six files below originate from the published VSIX above. Five
 were copied byte-for-byte; index.html is byte-identical apart from the two
 removals documented below. None of them was rebuilt from the pinned submodule
-commit. The pin records the upstream source tree used for license/provenance
-purposes and for future rebuilds; it is not the exact build input of these
-bytes. The published VSIX may have been built from a different commit or tag
-than the pin.
+commit. The pin records the source tree used for license/provenance purposes
+and for future rebuilds; it carries a local config-default patch and is not the
+exact build input of these bytes. The published VSIX may have been built from a
+different commit or tag than the upstream base of the pin.
 
 Files and SHA-256 (sha256sum format, hashes of the shipped files)
 -----------------------------------------------------------------
