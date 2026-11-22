@@ -2,7 +2,7 @@
   "name": "rtlens",
   "displayName": "RTLens",
   "description": "Read Verilog/SystemVerilog with syntax highlighting, signal & module go-to-definition, and visual connectivity / composition / wrapper generation.",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "publisher": "local",
   "license": "MIT",
   "engines": {
@@ -23,7 +23,9 @@
   "main": "./out/extension.js",
   "activationEvents": [
     "onLanguage:verilog",
-    "onLanguage:systemverilog"
+    "onLanguage:systemverilog",
+    "onLanguage:wave-file",
+    "onCustomEditor:rtlens.surferWaveform"
   ],
   "contributes": {
     "languages": [
@@ -50,6 +52,29 @@
           ".svh"
         ],
         "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "wave-file",
+        "aliases": [
+          "Waveform",
+          "wave-file"
+        ],
+        "extensions": [
+          ".vcd",
+          ".fst",
+          ".ghw"
+        ]
+      }
+    ],
+    "customEditors": [
+      {
+        "viewType": "rtlens.surferWaveform",
+        "displayName": "Surfer Waveform Viewer (RTLens)",
+        "selector": [
+          {
+            "filenamePattern": "*.{vcd,fst,ghw}"
+          }
+        ]
       }
     ],
     "grammars": [
@@ -362,6 +387,18 @@
         "command": "hdl.connectView.generateTopologyTreeSvg",
         "title": "HDL: Generate Topology SVGs (Current Module + Submodules)",
         "category": "HDL"
+      },
+      {
+        "command": "hdl.connectView.openSurferWaveform",
+        "title": "HDL: Open Waveform in Surfer Waveform Viewer"
+      },
+      {
+        "command": "hdl.connectView.addSignalToSurfer",
+        "title": "HDL: Add Signal at Cursor to Surfer Waveform"
+      },
+      {
+        "command": "hdl.connectView.toggleSurferMenu",
+        "title": "HDL: Toggle Surfer Menu"
       }
     ],
     "viewsContainers": {
@@ -392,6 +429,17 @@
       ]
     },
     "menus": {
+      "commandPalette": [
+        {
+          "command": "hdl.connectView.openSurferWaveform"
+        },
+        {
+          "command": "hdl.connectView.addSignalToSurfer"
+        },
+        {
+          "command": "hdl.connectView.toggleSurferMenu"
+        }
+      ],
       "view/title": [
         {
           "command": "hdl.connectView.refreshIndex",
@@ -424,6 +472,13 @@
           "command": "hdl.connectView.setGraphRoot",
           "when": "view == hdl.composition && viewItem =~ /hdl.instance/",
           "group": "2_graph@1"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "hdl.connectView.openSurferWaveform",
+          "when": "resourceExtname == .vcd || resourceExtname == .fst || resourceExtname == .ghw",
+          "group": "navigation"
         }
       ],
       "editor/context": [
@@ -476,6 +531,11 @@
           "command": "hdl.connectView.goToModule",
           "when": "editorLangId == verilog || editorLangId == systemverilog",
           "group": "hdl@6"
+        },
+        {
+          "command": "hdl.connectView.addSignalToSurfer",
+          "when": "editorLangId == verilog || editorLangId == systemverilog",
+          "group": "navigation"
         }
       ]
     },

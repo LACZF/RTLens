@@ -25,6 +25,7 @@ import { GraphPanel } from './vscode/graphPanel';
 import { runGenerateWrapper } from './vscode/generate';
 import { TopologyPanel } from './vscode/topologyPanel';
 import { generateTopologySvg, showTopology } from './vscode/topology';
+import { SurferPanel } from './vscode/surferPanel';
 import { DatabaseService, pickRefreshMode } from './vscode/database';
 import { CatalogService } from './vscode/catalog';
 import type { HierarchyNode, Range } from './core/ast';
@@ -45,6 +46,12 @@ let scanGuard: ScanGuard | undefined;
  * `hdl.connectView.autoUpdateDatabase` is off, because the file set moved.
  */
 const SCAN_SETTINGS = ['files', 'includeDirs', 'exclude', 'databasePaths', 'databasePathsOnly', 'maxFiles'];
+
+class SurferDocument implements vscode.CustomDocument {
+  constructor(readonly uri: vscode.Uri) {}
+
+  dispose(): void {}
+}
 
 export function activate(context: vscode.ExtensionContext): void {
   try {
@@ -224,6 +231,20 @@ function activateUnsafe(context: vscode.ExtensionContext): void {
       log.appendLine(`[view] initial sync failed: ${e instanceof Error ? e.message : String(e)}`);
     }
   }, 0);
+
+  // --- Surfer waveform viewer --------------------------------------------
+  context.subscriptions.push(
+    vscode.window.registerCustomEditorProvider(
+      'rtlens.surferWaveform',
+      {
+        openCustomDocument: (uri) => new SurferDocument(uri),
+        resolveCustomEditor: (doc, panel) => {
+          SurferPanel.attach(panel, context.extensionUri, doc.uri);
+        },
+      },
+      { webviewOptions: { retainContextWhenHidden: true } },
+    ),
+  );
 
   // --- commands ----------------------------------------------------------
   // Commands receive their arguments from the manifest, so the handlers take
@@ -439,6 +460,41 @@ function activateUnsafe(context: vscode.ExtensionContext): void {
   });
 
   reg('hdl.connectView.showLog', () => log.show(true));
+
+  reg('hdl.connectView.openSurferWaveform', async (uri?: vscode.Uri) => {
+    const active = vscode.window.activeTextEditor;
+    let target = uri;
+    if (!target && active && /\.(vcd|fst|ghw)$/i.test(active.document.fileName)) {
+      target = active.document.uri;
+    }
+    if (!target) {
+      const files = await vscode.window.showOpenDialog({
+        canSelectMany: false,
+        filters: { Waveform: ['vcd', 'fst', 'ghw'] },
+      });
+      target = files?.[0];
+    }
+    if (target) {
+      SurferPanel.show(context.extensionUri, target);
+    }
+  });
+
+  reg('hdl.connectView.addSignalToSurfer', () => {
+    const editor = vscode.window.activeTextEditor;
+    const sel = editor ? selectionAt(svc, editor.document, editor.selection.active) : undefined;
+    if (!sel || !sel.word) {
+      void vscode.window.showInformationMessage('RTLens: put the cursor on a signal first');
+      return;
+    }
+    const path = (sel.instancePath ?? sel.mod.name).split('.').filter(Boolean);
+    if (!SurferPanel.addSignal(path, sel.word)) {
+      void vscode.window.showInformationMessage('RTLens: open a waveform in Surfer first');
+    }
+  });
+
+  reg('hdl.connectView.toggleSurferMenu', () => SurferPanel.toggleMenu());
+
+  context.subscriptions.push({ dispose: () => SurferPanel.disposeAll() });
 
   // `IndexService` does not watch the configuration itself: rescanning from two
   // places at once would index the workspace twice per change. This is the only
