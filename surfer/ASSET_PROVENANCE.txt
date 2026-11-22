@@ -1,0 +1,67 @@
+Surfer viewer runtime assets - provenance and integrity
+=======================================================
+
+Source package
+--------------
+  VSIX id        : surfer-project.surfer
+  VSIX version   : 0.7.1001492
+  VSIX file      : /tmp/opencode/vsix/surfer.vsix
+  Extracted path : /tmp/opencode/vsix/extracted/extension/surfer/
+  Upstream       : https://gitlab.com/surfer-project/surfer
+  License        : EUPL-1.2 (see ../THIRD_PARTY_NOTICES.md and
+                   ../licenses/EUPL-1.2.txt)
+
+Source submodule
+----------------
+  Path           : vendor/surfer
+  Repository     : https://gitlab.com/surfer-project/surfer.git
+  Pinned commit  : c2d17a6457bba6204143f3c6f7fd3c58cf893837
+
+IMPORTANT: the six files below originate from the published VSIX above. Five
+were copied byte-for-byte; index.html is byte-identical apart from the two
+removals documented below. None of them was rebuilt from the pinned submodule
+commit. The pin records the upstream source tree used for license/provenance
+purposes and for future rebuilds; it is not the exact build input of these
+bytes. The published VSIX may have been built from a different commit or tag
+than the pin.
+
+Files and SHA-256 (sha256sum format, hashes of the shipped files)
+-----------------------------------------------------------------
+d92d96486676cddebc2416242b754ea7f9df9730b8910210b2d44c13f32720d7  surfer/index.html
+788ea0bea1e4da1c32bcb9bde4d3bdf9c7939ba1ec380e3a385b485b80eb7fca  surfer/surfer.js
+7717e9fe50672379fd21fc5f0b55df5e779624ab08b7e9ec3dedbad6f0035d00  surfer/surfer_bg.wasm
+29a667d482e12799c987c5c1986395cbf5bb2ffc67087b988dcc21bf8038deb2  surfer/integration.js
+c231c1cbb254a97ff8759811ff99f92cfa46e1362dbfc2b60cb6a7706fdac1b0  surfer/sw.js
+703651d724a90eafcb4ae9d924a94cdb36b6ce7150fd4590166ed2e2103c8fb8  surfer/manifest.json
+
+Local modification to index.html
+--------------------------------
+The shipped surfer/index.html is the VSIX file with exactly two removals:
+
+  1. the third-party GoatCounter analytics block
+         <script data-goatcounter="https://surfer-project.goatcounter.com/count"
+             async src="//gc.zgo.at/count.js"></script>
+     (two lines), and
+  2. the line
+         <link rel="icon" href="favicon.ico" sizes="any">
+     because favicon.ico was not shipped in the VSIX.
+
+RTLens webviews must be self-contained and must not load CDN resources. Nothing
+else in the HTML was changed.
+
+  Original VSIX index.html SHA-256 (before the edit):
+    64aa210d44d075794fa67df4594d72518aeed384710484ab3563671294c154b3
+  Shipped index.html SHA-256 (after the edit):
+    d92d96486676cddebc2416242b754ea7f9df9730b8910210b2d44c13f32720d7
+    (this is the value listed for surfer/index.html above)
+
+Rebuilding from source (not performed for these bytes)
+------------------------------------------------------
+  cd vendor/surfer/surfer && trunk build --release --features vscode
+
+Trunk writes the web bundle to vendor/surfer/surfer/dist/. Copy the files that
+the page references (index.html, surfer.js, surfer_bg.wasm, integration.js,
+sw.js, manifest.json, and any additional referenced assets) from
+vendor/surfer/surfer/dist/ into RTLens's top-level surfer/ directory, re-apply
+the two index.html removals described above, then update the SHA-256 values in
+this file.

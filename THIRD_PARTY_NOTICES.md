@@ -1,0 +1,37 @@
+# Third-party notices
+
+## Surfer waveform viewer runtime
+
+RTLens ships a prebuilt copy of the [Surfer](https://gitlab.com/surfer-project/surfer)
+waveform viewer web runtime in the top-level `surfer/` directory.
+
+- Project: Surfer - https://gitlab.com/surfer-project/surfer
+- Copyright: (c) the Surfer project contributors
+- License: European Union Public Licence v. 1.2 (EUPL-1.2)
+- Full licence text: [`licenses/EUPL-1.2.txt`](licenses/EUPL-1.2.txt), a verbatim
+  copy of `vendor/surfer/LICENSE-EUPL-1.2.txt`
+
+Vendored runtime files:
+
+- `surfer/index.html`
+- `surfer/surfer.js`
+- `surfer/surfer_bg.wasm`
+- `surfer/integration.js`
+- `surfer/sw.js`
+- `surfer/manifest.json`
+
+These bytes were extracted from the published `surfer-project.surfer` VSIX
+version `0.7.1001492`, **not** rebuilt from source. See
+[`surfer/ASSET_PROVENANCE.txt`](surfer/ASSET_PROVENANCE.txt) for the exact
+extraction path, the SHA-256 hash of every file, the local `index.html` edit
+(removal of a third-party analytics script and a missing favicon link), and the
+rebuild instructions.
+
+Corresponding source: the upstream Surfer source is vendored as the pinned git
+submodule at `vendor/surfer`, commit
+`c2d17a6457bba6204143f3c6f7fd3c58cf893837` (full history, not shallow),
+https://gitlab.com/surfer-project/surfer.git.
+
+RTLens's own TypeScript/JavaScript source code remains licensed under the **MIT**
+license, as declared in `package.json`. The EUPL-1.2 applies only to the
+vendored Surfer runtime files listed above, not to RTLens itself.
