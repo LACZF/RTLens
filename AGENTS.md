@@ -4,7 +4,8 @@ VS Code extension **RTLens** (`package.json` name `rtlens`): Verilog/SystemVeril
 
 ## Commands
 
-- `make` (default) = deps → `tsc` → unit tests → e2e → `vsce package` → `dist/rtlens-0.1.5.vsix`. `make check` stops before packaging; `make contents` lists vsix files; `make help`.
+- `make` (default) = deps → `tsc` → unit tests → e2e → `vsce package` → `dist/rtlens-0.1.6.vsix`. `make check` stops before packaging; `make contents` lists vsix files; `make help`.
+- `make surfer-assets-check` verifies the six vendored runtime files against `surfer/ASSET_PROVENANCE.txt`.
 - `npm run compile` = `tsc -p ./` (emits CommonJS to `out/`).
 - `npm test` = compile **then** `node --test out/test/`. `npm run check` = compile then `node out/tools/e2e.js`.
 - **Tests run compiled JS in `out/`, not `src/`.** After editing, recompile. `npm test`/`make test` do it; a bare `node --test out/test/` does not.
@@ -17,7 +18,11 @@ VS Code extension **RTLens** (`package.json` name `rtlens`): Verilog/SystemVeril
 - `src/extension.ts` → `out/extension.js` (`package.json` `main`). Activation + provider wiring.
 - `src/core/*` — vscode-free pure logic (lexer, parser, resolve, index, hierarchy, graph, generator, nets, problems...). Plain-Node unit-testable.
 - `src/vscode/*` — host layer, imports `vscode`: `indexService.ts` (workspace index singleton), `graphPanel.ts` (connectivity webview), `generate.ts` (wrapper: modes `auto`/`flatten`/`compose`/`stub`), `providers.ts`, `views.ts`, `config.ts`, `semantic.ts`.
+- `src/vscode/surferPanel.ts` — Surfer webview host: asset rewrite, setup hooks, message protocol, signal injection.
 - `src/test/*.test.ts` → `out/test/`. `src/tools/{e2e,dump,scalePerf}.ts` → `out/tools/` (dev-only, excluded from vsix). Fixtures in `test/fixtures/{lib,tb}`.
+- `surfer/` — vendored prebuilt Surfer runtime shipped in VSIX; provenance in `ASSET_PROVENANCE.txt`.
+- `vendor/surfer` — pinned source submodule, excluded from VSIX.
+- `THIRD_PARTY_NOTICES.md` + `licenses/EUPL-1.2.txt` — third-party license notice and EUPL-1.2 text for the vendored runtime.
 - `DESIGN.md` (Chinese) is the authoritative design doc **and** test/mutation log. After a behavior change, update its test counts (≈ line 572) and mutation-testing notes.
 
 ## Gotchas
@@ -28,6 +33,9 @@ VS Code extension **RTLens** (`package.json` name `rtlens`): Verilog/SystemVeril
 - VS Code renders the activity-bar container icon `resources/icon.svg` as a **monochrome alpha mask** (only alpha matters, colored with the Activity Bar foreground): transparent background + `currentColor` glyph only. A filled background rect degrades it to a solid "whiteboard". `resources/icon.png` is the separate marketplace icon; the two are unrelated.
 - vsce v4 treats a README relative link to a `.vscodeignore`-excluded file (e.g. `DESIGN.md`) as an **error** when there is no repository URL, failing `make`. Makefile already passes `--allow-missing-repository --skip-license` (no repo URL, no LICENSE file). `README.md` is intentionally shipped in the vsix and is vsce's marketplace page.
 - Config section is `hdl.connectView.*` even though the package/extension is `rtlens` (legacy `hdl-connect-view` name lingers in Makefile help text and the package-name heredoc).
+- Surfer runtime assets are prebuilt from published VSIX `0.7.1001492` while the source submodule is pinned at `c2d17a6457bba6204143f3c6f7fd3c58cf893837`; do not rebuild without Rust/trunk/wasm-pack, and keep the provenance note in sync if assets change.
+- The vendored `surfer/index.html` must stay self-contained: the goatcounter script and broken favicon link were intentionally removed; do not reintroduce CDN URLs.
+- `vendor/**` and `.gitmodules` are excluded from packaging; `surfer/**` must remain included.
 
 ## Conventions
 

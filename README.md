@@ -1,6 +1,6 @@
 # RTLens
 
-一个用于阅读 **Verilog / SystemVerilog** 的 VS Code 插件：语法高亮、信号 / module / task / function 跳转、task / function 调用层次、可视化的连接关系图、层次组成树，以及由实例生成包装 module（wrapper）。
+一个用于阅读 **Verilog / SystemVerilog** 的 VS Code 插件：语法高亮、信号 / module / task / function 跳转、task / function 调用层次、可视化的连接关系图、层次组成树、内嵌 Surfer 波形查看（`.vcd` / `.fst` / `.ghw`），以及由实例生成包装 module（wrapper）。
 
 > [!IMPORTANT]
 > **本插件主要由 AI 生成。**
@@ -16,6 +16,7 @@
 - **全局搜索 module**：复用 VS Code 原生的「Go to Symbol in Workspace」（`Ctrl+T` / macOS `Cmd+T`，即命令面板的 `#` 前缀输入框），全工作区每个 module 定义都会出现在该框里，可按名字或文件路径模糊搜索（空格分隔多词、逐词子序列匹配），确定后跳到实现文件并把光标落在 module 名上。每处定义各占一行，因此同名 module（如 RTL 与黑盒 stub）也能按路径区分。命令面板里的 `HDL: Go to Module` 也直接调起同一个系统框。
 - **连接关系图**：SVG 交互式 webview。一个 module 一个容器框、信号是框内的行，边表示端口连接与网络。默认按层次分列布局（可切换力导向），支持缩放 / 平移 / 拖拽、按信号搜索（顶部全局搜索，以及**每个 module 框 header 内的搜索框**（居中放在实例名与 module 名之间；输入后按 Enter 才开始搜索，范围只限本框自己的信号（含未接到下级端口的内部信号）与它的直接子模块：原有画面保持不变，只把匹配到的框/信号行新增进来并高亮——不整组带出，搜一个模块名不会把它的全部信号行都拉进来，也不下钻孙辈，同时自动展开被分页或信号上限藏起来的匹配））、只看选中子树、折叠信号行与子树，以及沿实例层级上下钻取。
 - **拓扑图（Topology）**：把一个 module 画成一张三列示意图——**输入端口在最左、它例化的子模块在中间、输出端口在最右**，连线全部按**网络身份**推导而不是按源码顺序：`input → 实例`、`实例 → output`、`input → output` 直通、`实例 → 实例` 都由同一次网络遍历得出，`assign` 只是缓冲（两侧同名）时画实线，跨过 `assign` 的表达式（如三目）画虚线并在中点标出右侧表达式，因此 `assign carry = dp_carry;` 是一条直连、而 `assign result = sel ? a : b;` 能看出结果来自哪个选择。**跳转**：左上角面包屑可回到任意上级 module 和设计顶层，点任意子模块框进入它的图，点标题打开当前 module 源码——面板内原地跳转，导出的文件里则变成 `vscode://file/...` 链接。**颜色**：输入信号统一一色、输出信号统一另一色，每个不同的子模块一种颜色（同一 module 的两个实例同色），深浅主题各一套。**信号显示**：可切换 `Signals`（全部列出）、`Hide`（只留子模块框，信号名收缩到两侧边栏）、`Bundle`（按方向合并：`inputs`、`inout`、`outputs` 各一根总线，子模块框内按 in/out/inout 各合成一根线，**每两根合并线之间只画一根带箭头的线**——帧的总线到每个子模块、每个子模块到帧的总线、两个子模块之间都只有一根，端口名收进 tooltip）。**箭头**：每根线尾都带一个方向箭头，线尾停在目标表面上（子模块框的边框、输出总线的挂条边），所以箭头露在图形外面、不会被框或总线盖住。**当前模块的边界框**：整张图只有一个圆角实线框——它画出当前 module 自己的边界，左边框切在输入框的正中间、右边框切在输出框的正中间，于是输入/输出的框被边界线切一半、端口像挂在模块边上，子模块都画在这个框里，框的上下还各留出一点空白（不贴着端口和子模块）；叶子 module（没有子模块）也有这个框。**两种生成**：右键 `HDL: Generate Topology SVG (Current Module)` 生成当前 module 的单张自包含 SVG；`HDL: Generate Topology SVGs (Current Module + Submodules)` 按层次为每个 module 实例各生成一张、用相对文件名互相链接（同一 module 的不同实例各得一张，文件名按实例路径去重）。生成受 `hdl.connectView.topology.maxDepth`（`0` = 不限）与 `topology.filterModules`（被过滤的 module 不生成、其整棵子树也不生成）控制。导出的 SVG **不含脚本**，可直接放进 wiki / issue / 文档。
+- **波形查看器（Surfer）**：内嵌的 Surfer 运行时随包放在 `surfer/`，以 VS Code 自定义编辑器（`rtlens.surferWaveform`）打开波形文件，也可从命令面板打开；支持 VCD / FST / GHW。在 HDL 编辑器里把光标放到信号上执行 "Add Signal at Cursor to Surfer Waveform"，会把光标下的名字与当前实例路径通过注入的 `AddVariables` 消息送进 Surfer，按层次名匹配要显示的变量。所有运行时资源都随 VSIX 分发，不依赖 CDN，可离线使用。RTLens 自身的 TypeScript 代码保持 MIT；随包的 Surfer 运行时是 EUPL-1.2，见 `THIRD_PARTY_NOTICES.md`。
 - **组成树（Composition）**：侧边栏 webview，展示 module 之间的例化关系，可跳转到源码。根固定在整个设计上：设置了 `hdl.connectView.topModules` 就从该顶层 module 展开，未设置则自动向上找到包含**当前所在 module** 的设计顶层。切换文件时**树不搬家**（只有换到另一份设计才重建），而是**自动定位并高亮**当前文件对应的 module 行——展开沿途、滚动到它并加高亮，可在整个设计里随时看清自己编辑的 module 处在什么位置；打开或切换文件定位时，除目标路径外的其他分支会自动折叠（同一文件内移动光标不影响手动展开的层次）。层次的深度与实例数由**独立的** `hdl.connectView.composition.maxDepth` / `composition.maxInstances` 控制，默认都为 `0`（不限制），与连接图等使用的全局 `maxDepth` / `maxInstances` 互不影响。**层次化显示 + 逐级展开/折叠**：每行带缩进与折叠三角，每一级默认**折叠**，点三角逐级展开/折叠，可一直展开到叶子 module；下级一次性全部列出，不分页。**标题栏全局展开/折叠**：视图右上角的按钮一按即把整棵例化树全部展开或全部折回根部，图标会随当前状态自动在 `Expand all` / `Collapse all` 之间切换（原来占这个位置的 `Show Connectivity Graph` 按钮移到了该视图的行内右键菜单与命令面板）。**刷新索引**：新增（或改动）module 及其子层次后，点视图标题栏的刷新按钮重扫工作区，组成树会**从最新索引重建**并把新增的层次（含子层）显示出来。**模块过滤**：用 `hdl.connectView.composition.filterModules` 填要过滤的条目、`composition.filterMode` 选模式——条目可以是 **module 名**（按被例化的 module 名匹配，名字优先）、**文件路径**（过滤该文件里定义的所有 module）或**目录路径**（过滤其下递归定义的所有 module），相对路径按每个 workspace folder 解析、绝对路径原样使用；模式 `1` 保留被过滤 module 的实例行、只隐藏它下面的子模块（当叶子显示并标 `filtered`）；模式 `2`（默认）连实例行及整棵子树一起隐藏，改这个设置在**当前屏幕上立即生效、不需要重扫工作区**，被隐藏的子树也**不会被展开**、因此不占用 `composition.maxInstances` 的实例预算。**搜索**：顶部输入框对实例名 / module 名做模糊（子序列）匹配并高亮命中字母，查询可用空格分隔多个词（每个词各作子序列匹配、全部命中才算命中，如 `u mid` 命中 `u_mid`），只保留命中行及其祖先并自动展开这条路径，清空即恢复整棵树——与 Nets 视图同一套搜索。**按需懒加载**：整棵树不再一次性建好再传给界面，而是**打开哪一层才建哪一层**——只发根行，点开某个层级时后台只材料化这一层并把它的子行补进来。这样即便层次默认不限深、不限实例（几万、几十万节点），初始视图也只是一行、光标移动只更新高亮而不重建，编辑器里再加 module 也不会因为一次编辑就重发整棵树。注意搜索此时只覆盖**已经展开**的层级（没打开的层还没有行）。
 - **Net 视图与问题视图**：列出网络与解析过程中的告警（未声明信号、缺失 module、被丢弃的 typedef 等）。
 - **包装 module 生成**：从图中或光标处的实例生成 wrapper 源码，支持四种模式 —— `Auto`、`Flatten`（内联展开）、`Compose`（保留实例、重建接线）、`Stub`（例化并原样引出端口）。生成结果先预览，写盘需要显式 "Save As" 确认。
@@ -54,6 +55,9 @@
 | `HDL: Reveal Current Module in Composition Tree` | 在组成树中定位当前 module |
 | `HDL: Copy Hierarchical Path of Current Instance` | 复制当前实例的层次路径 |
 | `HDL: Go to Module` | 调起系统「Go to Symbol in Workspace」框（`Ctrl+T` / macOS `Cmd+T`），全工作区 module 可模糊搜索并跳到实现文件 |
+| `HDL: Open Waveform in Surfer Waveform Viewer` | 在内嵌 Surfer 自定义编辑器中打开 `.vcd` / `.fst` / `.ghw` 波形文件 |
+| `HDL: Add Signal at Cursor to Surfer Waveform` | 把光标下的信号名与当前实例路径作为 `AddVariables` 消息发给已打开的 Surfer 面板 |
+| `HDL: Toggle Surfer Menu` | 切换 Surfer 面板的菜单栏显示 |
 
 ## 设置
 
@@ -90,6 +94,7 @@
 3. 或在 **Composition** 视图里点击某行跳到源码，再用命令面板的 `HDL: Show Connectivity Graph` / `HDL: Generate Wrapper Module`。
 4. 若默认排除规则不适用，调整 `hdl.connectView.files` / `hdl.connectView.exclude` 后执行 `HDL: Refresh Index`。
 5. 分类数据库保存在工作区的 `.vscode/rtlens/`（`index.json` / `hierarchy/` / `graph.json` / `relations.json`），底部状态栏的 `RTLens DB` 按钮可手动刷新（增量或全量）。默认（`hdl.connectView.autoUpdateDatabase` 开启）会在索引文件改动后自动增量更新；激活时不扫描、不预读，首次索引就绪后才校验指纹并读取层次库，且只读不写。关闭该设置后，只有手动刷新、或文件集合相关配置（`files` / `includeDirs` / `exclude` / `databasePaths` / `databasePathsOnly`）变化时才会重建。
+6. 打开 `.vcd` / `.fst` / `.ghw` 文件，它会在内嵌的 Surfer 自定义编辑器里打开；随后在 HDL 源码里把光标放到想看的信号上，执行 `HDL: Add Signal at Cursor to Surfer Waveform`，该信号会按当前实例路径加入 Surfer 的波形列表。
 
 ## 开发
 
@@ -125,6 +130,10 @@ src/
 syntaxes/     # TextMate 语法
 resources/    # 图标（活动栏单色蒙版 SVG + marketplace 彩色 PNG）
 test/fixtures # 端到端测试用的 Verilog/SystemVerilog 例程
+surfer/       # 随 VSIX 分发的预编译 Surfer 运行时（来源见 ASSET_PROVENANCE.txt）
+vendor/surfer/# 固定版本的 Surfer 源码 submodule，不进 VSIX
+THIRD_PARTY_NOTICES.md # 第三方许可说明（Surfer 运行时为 EUPL-1.2）
+licenses/EUPL-1.2.txt  # EUPL-1.2 许可全文
 ```
 
 设计原则：**零原生依赖**（不引入需要 node-gyp 的模块）、**Webview 资源随包分发**（不依赖 CDN，可离线使用）、**容错优先**（解析器永不抛异常，遇到不认识的语法就跳过，保证半成品文件下索引仍可用）。
@@ -136,7 +145,11 @@ test/fixtures # 端到端测试用的 Verilog/SystemVerilog 例程
 - 不展开 UVM / constrained random 的对象图（class 方法调用可参与跳转、追踪与调用层次，但不展开工厂、配置数据库与对象图）。
 - 调用层次覆盖 task/function 的普通调用、本地 bare task enable，以及 class 方法的 `this.f()` / `super.f()` / `obj.f()` 调用；点号调用的**接收者声明类型**尚未参与分派（`obj.f()` 按当前 class 的方法解析），module header 参数默认值里的调用也尚未接入。
 - 不调用外部编译器（iverilog / verilator 等）。
+- Surfer 运行时资源取自已发布的 `surfer-project.surfer` VSIX `0.7.1001492`，源码 submodule 固定在 `c2d17a6457bba6204143f3c6f7fd3c58cf893837`，这些资源**不是**从该 commit 重新构建的（本地没有 Rust / trunk / wasm-pack 工具链）。
+- `surfer_bg.wasm` 约 15.6 MB，VSIX 体积会明显增大。
+- 按名字注入信号依赖波形里的层次名与 HDL 里的实例路径一致；名字对不上时 Surfer 里不会出现对应变量。
+- 随包的 Surfer 资源是 EUPL-1.2（见 `THIRD_PARTY_NOTICES.md` 与 `licenses/EUPL-1.2.txt`），RTLens 自己的代码仍是 MIT。
 
 ## License
 
-MIT（见 `package.json`）。
+RTLens 自身的 TypeScript 代码是 MIT（`package.json` 的 license 保持 MIT，见 `package.json`）；随包分发的 `surfer/` 下的 Surfer 运行时是 EUPL-1.2，见 `THIRD_PARTY_NOTICES.md` 与 `licenses/EUPL-1.2.txt`。
