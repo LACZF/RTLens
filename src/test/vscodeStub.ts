@@ -8,6 +8,8 @@
  * `src/extension.ts` and `src/vscode/*` touch, not the whole VS Code API.
  */
 
+import * as nodePath from 'path';
+
 class Position {
   constructor(public line: number, public character: number) {}
 }
@@ -34,14 +36,20 @@ class Location {
 }
 
 class Uri {
-  constructor(public fsPath: string) {}
   readonly scheme = 'file';
-  readonly path = '';
+  readonly authority = '';
+  readonly path: string;
+  constructor(public fsPath: string) {
+    this.path = fsPath;
+  }
   static file(p: string) {
     return new Uri(p);
   }
-  static parse(s: string) {
+  static parse(s: string, _strict?: boolean) {
     return new Uri(String(s).replace('file://', ''));
+  }
+  static joinPath(base: Uri, ...parts: string[]) {
+    return new Uri(nodePath.posix.join(base.path, ...parts));
   }
   toString() {
     return 'file://' + this.fsPath;
@@ -54,8 +62,10 @@ class EventEmitter<T> {
     this.listeners.push(f);
     return { dispose: () => undefined };
   };
-  fire(e: T) {
-    for (const f of this.listeners) f(e);
+  fire(e: T): unknown[] {
+    const results: unknown[] = [];
+    for (const f of this.listeners) results.push(f(e));
+    return results;
   }
   dispose() {
     this.listeners = [];
@@ -191,6 +201,14 @@ const closeListeners: ((doc: StubDocument) => unknown)[] = [];
 const api: Record<string, any> = {
   /** Lines the extension wrote to its output channel, for failure reports. */
   __log: [] as string[],
+  /** Bytes `workspace.fs.readFile` returns, keyed by fsPath, ahead of disk. */
+  __fsFiles: new Map<string, Uint8Array>(),
+  /** Files `workspace.fs.writeFile` was handed, oldest first. */
+  __fsWrites: [] as { uri: any; bytes: Uint8Array }[],
+  /** What `window.showOpenDialog` answers; `undefined` cancels. */
+  __openDialogResult: undefined as unknown,
+  /** What `window.showSaveDialog` answers; `undefined` cancels. */
+  __saveDialogResult: undefined as unknown,
   Position,
   Range,
   Selection,
@@ -260,25 +278,52 @@ const api: Record<string, any> = {
     createWebviewPanel() {
       const messages = new EventEmitter<unknown>();
       const posted: unknown[] = [];
-      const panel = {
-        webview: {
-          html: '',
-          onDidReceiveMessage: messages.event,
-          postMessage: async (m: unknown) => {
-            posted.push(m);
-          },
+      const uriRequests: Uri[] = [];
+      const webview = {
+        html: '',
+        options: {} as {
+          enableScripts?: boolean;
+          retainContextWhenHidden?: boolean;
+          localResourceRoots?: Uri[];
         },
+        cspSource: 'vscode-webview-test',
+        asWebviewUri(uri: Uri) {
+          uriRequests.push(uri);
+          return {
+            toString: () => 'vscode-webview-test/' + uri.path.replace(/^\/+/, ''),
+          };
+        },
+        onDidReceiveMessage: messages.event,
+        postMessage: async (m: unknown) => {
+          posted.push(m);
+        },
+        __uriRequests: uriRequests,
+      };
+      let revealCount = 0;
+      const panel = {
+        webview,
         onDidDispose: new EventEmitter<void>().event,
-        reveal: () => undefined,
+        reveal: () => {
+          revealCount += 1;
+        },
         dispose: () => undefined,
         // Test hooks: what the panel was told, and a way to send it messages.
         __posted: posted,
-        __send: (m: unknown) => messages.fire(m),
+        __send: async (m: unknown) => {
+          await Promise.all(messages.fire(m));
+        },
+        get __reveals() {
+          return revealCount;
+        },
       };
       (api.__webviews ??= []).push(panel);
       return panel;
     },
     registerWebviewViewProvider(_id: string, _provider: unknown, _opts?: unknown) {
+      return noop;
+    },
+    registerCustomEditorProvider(_id: string, provider: unknown, _opts?: unknown) {
+      api.__customEditor = provider;
       return noop;
     },
     showErrorMessage: async () => undefined,
@@ -299,6 +344,8 @@ const api: Record<string, any> = {
     showQuickPick: async (items: unknown, opts?: unknown) =>
       api.__quickPick ? api.__quickPick(items, opts) : undefined,
     showInputBox: async () => undefined,
+    showOpenDialog: async (_options?: unknown) => api.__openDialogResult,
+    showSaveDialog: async (_options?: unknown) => api.__saveDialogResult,
     setStatusBarMessage: () => noop,
     createTextEditorDecorationType(opts: any) { return { key: String(((api as any).__dt=(api as any).__dt||0)+1), __options: opts, dispose(){}, options: opts }; },
     createStatusBarItem() {
@@ -360,12 +407,20 @@ const api: Record<string, any> = {
     asRelativePath: (p: string) => p,
     fs: {
       readFile: async (uri: any) => {
-        const fs = await import('fs');
         const p = typeof uri === 'string' ? uri : uri.fsPath;
+        const override = api.__fsFiles as Map<string, Uint8Array> | undefined;
+        const hit = override?.get(p);
+        if (hit) {
+          return hit;
+        }
+        const fs = await import('fs');
         if (p.includes('.vscode/rtlens/')) {
           return new Uint8Array(fs.readFileSync(p));
         }
         return new Uint8Array();
+      },
+      writeFile: async (uri: any, bytes: Uint8Array) => {
+        (api.__fsWrites as { uri: any; bytes: Uint8Array }[]).push({ uri, bytes });
       },
       stat: async () => ({ type: 1, size: 0 }),
     },
