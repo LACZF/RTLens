@@ -25,6 +25,10 @@ VSIX    := $(DIST)/$(NAME)-$(VERSION).vsix
 OUT     := out
 STAMP   := node_modules/.deps-ok
 
+# Prebuilt Surfer viewer runtime shipped in surfer/. Integrity is checked against
+# the hashes recorded in surfer/ASSET_PROVENANCE.txt before packaging.
+SURFER_ASSETS := index.html surfer.js surfer_bg.wasm integration.js sw.js manifest.json
+
 NPM ?= npm
 NODE ?= node
 # Pinned to a major: a new major of vsce may add required flags.
@@ -39,14 +43,14 @@ VSCE ?= npx --yes --ignore-scripts @vscode/vsce@4
 VSCE_PACKAGE_FLAGS ?= --allow-missing-repository --skip-license
 CODE ?= code
 
-.PHONY: help vsix package install check compile test e2e contents deps version clean distclean
+.PHONY: help vsix package install check compile test e2e contents deps version clean distclean surfer-assets-check
 
 ## vsix: compile, run the tests, then package (default target)
 vsix: check package
 	@echo "packaged $(VSIX) ($$(du -h $(VSIX) | cut -f1))"
 
 ## package: package the compiled extension with vsce
-package: compile
+package: compile surfer-assets-check
 	@mkdir -p $(DIST)
 	$(VSCE) package --no-dependencies --out $(VSIX) $(VSCE_PACKAGE_FLAGS)
 	@test -f $(VSIX) || { echo "vsce reported success but $(VSIX) is missing"; exit 1; }
@@ -78,6 +82,23 @@ e2e: compile
 contents: compile
 	@# `vsce ls` takes none of the package flags, so it gets none of them.
 	$(VSCE) ls
+
+## surfer-assets-check: verify vendored surfer/ assets against ASSET_PROVENANCE.txt
+surfer-assets-check:
+	@set -e; for f in $(SURFER_ASSETS); do \
+		file=surfer/$$f; \
+		if [ ! -f "$$file" ]; then echo "surfer-assets-check: missing $$file"; exit 1; fi; \
+		want=$$(grep -E "^[0-9a-f]{64}  surfer/$$f$$" surfer/ASSET_PROVENANCE.txt | cut -d' ' -f1); \
+		if [ -z "$$want" ]; then echo "surfer-assets-check: no sha256 entry for $$file in surfer/ASSET_PROVENANCE.txt"; exit 1; fi; \
+		got=$$(sha256sum "$$file" | cut -d' ' -f1); \
+		if [ "$$got" != "$$want" ]; then \
+			echo "surfer-assets-check: sha256 mismatch for $$file"; \
+			echo "  expected $$want"; \
+			echo "  actual   $$got"; \
+			exit 1; \
+		fi; \
+	done; \
+	echo "surfer-assets-check: all $(words $(SURFER_ASSETS)) vendored Surfer assets match surfer/ASSET_PROVENANCE.txt"
 
 ## deps: install node dependencies when package.json is newer than the stamp
 deps: $(STAMP)

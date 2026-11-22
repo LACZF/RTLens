@@ -12,6 +12,11 @@ node_modules/**
 .github/**
 .vscode/**
 
+# Surfer source submodule is vendored for license/provenance only; the prebuilt
+# runtime that ships lives in surfer/ (never exclude surfer/**).
+vendor/**
+.gitmodules
+
 out/test/**
 out/tools/**
 out/core/e2e.js
