@@ -178,8 +178,9 @@ surfer-assets-check:
 	done; \
 	echo "surfer-assets-check: all $(words $(SURFER_ASSETS)) vendored Surfer assets match surfer/ASSET_PROVENANCE.txt"
 
-## deps: install node dependencies when package.json is newer than the stamp
+## deps: install node dependencies and Surfer WASM build dependencies
 deps: $(STAMP)
+	./scripts/setup-surfer-wasm-deps.sh
 $(STAMP): package.json package-lock.json
 	$(NPM) install --no-audit --no-fund
 	@touch $@
