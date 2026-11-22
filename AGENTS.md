@@ -4,7 +4,7 @@ VS Code extension **RTLens** (`package.json` name `rtlens`): Verilog/SystemVeril
 
 ## Commands
 
-- `make` (default) = deps → `tsc` → unit tests → e2e → `vsce package` → `dist/rtlens-0.1.6.vsix`. `make check` stops before packaging; `make contents` lists vsix files; `make help`.
+- `make` (default) = deps → `tsc` → unit tests → e2e → `vsce package` (full) → `build-lite` + `vsce package` (lite) → `vsix-verify` → `dist/rtlens-0.1.6.vsix` **and** `dist/rtlens-lite-0.1.6.vsix`. `make check` stops before packaging; `make contents` / `make contents-lite` list each vsix's files; `make vsix-verify` checks both archives; `make help`.
 - `make surfer-assets-check` verifies the six vendored runtime files against `surfer/ASSET_PROVENANCE.txt`.
 - `npm run compile` = `tsc -p ./` (emits CommonJS to `out/`).
 - `npm test` = compile **then** `node --test out/test/`. `npm run check` = compile then `node out/tools/e2e.js`.
@@ -20,10 +20,12 @@ VS Code extension **RTLens** (`package.json` name `rtlens`): Verilog/SystemVeril
 - `src/vscode/*` — host layer, imports `vscode`: `indexService.ts` (workspace index singleton), `graphPanel.ts` (connectivity webview), `generate.ts` (wrapper: modes `auto`/`flatten`/`compose`/`stub`), `providers.ts`, `views.ts`, `config.ts`, `semantic.ts`.
 - `src/vscode/surferPanel.ts` — Surfer webview host: asset rewrite, setup hooks, message protocol, signal injection.
 - `src/test/*.test.ts` → `out/test/`. `src/tools/{e2e,dump,scalePerf}.ts` → `out/tools/` (dev-only, excluded from vsix). Fixtures in `test/fixtures/{lib,tb}`.
-- `surfer/` — vendored prebuilt Surfer runtime shipped in VSIX; provenance in `ASSET_PROVENANCE.txt`.
+- `src/core/variant.ts` — full-vs-lite decision from `context.extension.id` (`local.rtlens-lite` = lite). `src/tools/build-lite.ts` → `out/tools/build-lite.js` — writes the staged lite tree (transformed `package.json` + `.vscodeignore`, build scripts stripped).
+- `dist/staging/rtlens-lite/` — throwaway staging tree that `package-lite` packages from; never tracked and safe to delete.
+- `surfer/` — vendored prebuilt Surfer runtime shipped in the full VSIX; provenance in `ASSET_PROVENANCE.txt`.
 - `vendor/surfer` — pinned source submodule, excluded from VSIX.
 - `THIRD_PARTY_NOTICES.md` + `licenses/EUPL-1.2.txt` — third-party license notice and EUPL-1.2 text for the vendored runtime.
-- `DESIGN.md` (Chinese) is the authoritative design doc **and** test/mutation log. After a behavior change, update its test counts (≈ line 572) and mutation-testing notes.
+- `DESIGN.md` (Chinese) is the authoritative design doc **and** test/mutation log. After a behavior change, update its test counts (≈ line 906) and mutation-testing notes.
 
 ## Gotchas
 
