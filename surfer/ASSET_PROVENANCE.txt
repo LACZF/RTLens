@@ -15,7 +15,7 @@ Source submodule
 ----------------
   Path           : vendor/surfer
   Repository     : https://gitlab.com/surfer-project/surfer.git
-  Pinned commit  : d57253e092ea0e2ab7c058262470bf0d494e31ab
+  Pinned commit  : 2916043ebb23447104f0d4a38e352eb38441e234
   Local patches  : default_variable_name_type = Local
                    hierarchy_style = Tree
                    (on upstream c2d17a6457bba6204143f3c6f7fd3c58cf893837)
@@ -33,8 +33,8 @@ Runtime config bridge
 The prebuilt WASM predates the pinned submodule's local default-config patch.
 RTLens does not change these bytes: src/vscode/surferPanel.ts injects the pinned
 vendor/surfer/default_config.toml as a SetConfigFromString message from the
-webview setup hooks before the waveform is loaded. This makes the Local
-variable-name and Tree hierarchy defaults effective in the shipped runtime.
+webview setup hooks before the waveform is loaded. This makes the Local variable-name, Tree hierarchy, and Background
+focus-highlight defaults effective in the shipped runtime.
 
 Files and SHA-256 (sha256sum format, hashes of the shipped files)
 -----------------------------------------------------------------
