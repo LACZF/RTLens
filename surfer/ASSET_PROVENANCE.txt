@@ -15,9 +15,10 @@ Source submodule
 ----------------
   Path           : vendor/surfer
   Repository     : https://gitlab.com/surfer-project/surfer.git
-  Pinned commit  : 1c97734fed33d119a7308d94484825230b7effb3
-  Local patch    : default_variable_name_type = Local (on upstream
-                   c2d17a6457bba6204143f3c6f7fd3c58cf893837)
+  Pinned commit  : d57253e092ea0e2ab7c058262470bf0d494e31ab
+  Local patches  : default_variable_name_type = Local
+                   hierarchy_style = Tree
+                   (on upstream c2d17a6457bba6204143f3c6f7fd3c58cf893837)
 
 IMPORTANT: the six files below originate from the published VSIX above. Five
 were copied byte-for-byte; index.html is byte-identical apart from the two
