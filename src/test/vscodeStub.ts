@@ -244,6 +244,7 @@ const api: Record<string, any> = {
   commands: {
     registerCommand(id: string, fn: (...args: unknown[]) => unknown) {
       (api.__commands ??= {})[id] = fn;
+      (api.__commandIds ??= []).push(id);
       return noop;
     },
     executeCommand: async (id: string, ...args: unknown[]) => (api.__commands?.[id] ? api.__commands[id](...args) : undefined),
@@ -322,8 +323,9 @@ const api: Record<string, any> = {
     registerWebviewViewProvider(_id: string, _provider: unknown, _opts?: unknown) {
       return noop;
     },
-    registerCustomEditorProvider(_id: string, provider: unknown, _opts?: unknown) {
+    registerCustomEditorProvider(id: string, provider: unknown, _opts?: unknown) {
       api.__customEditor = provider;
+      (api.__customEditorViewTypes ??= []).push(id);
       return noop;
     },
     showErrorMessage: async () => undefined,
@@ -492,6 +494,16 @@ export function fireClose(doc: StubDocument): void {
 /** The providers the extension registered, by name. */
 export function provider(name: 'definition' | 'hover' | 'references' | 'rename' | 'symbols' | 'workspaceSymbols' | 'callHierarchy') {
   return api[`__${name}`];
+}
+
+/** Command ids the extension registered, in registration order. */
+export function registeredCommandIds(): string[] {
+  return [...(api.__commandIds ?? [])];
+}
+
+/** Custom editor view types the extension registered, in registration order. */
+export function customEditorViewTypes(): string[] {
+  return [...(api.__customEditorViewTypes ?? [])];
 }
 
 /** Lines the extension logged to its output channel. */

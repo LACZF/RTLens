@@ -25,7 +25,12 @@ import { GraphPanel } from './vscode/graphPanel';
 import { runGenerateWrapper } from './vscode/generate';
 import { TopologyPanel } from './vscode/topologyPanel';
 import { generateTopologySvg, showTopology } from './vscode/topology';
-import { SurferPanel } from './vscode/surferPanel';
+import type { SurferPanel } from './vscode/surferPanel';
+import {
+  isLiteExtensionId,
+  SURFER_COMMAND_IDS,
+  SURFER_VIEW_TYPE,
+} from './core/variant';
 import { DatabaseService, pickRefreshMode } from './vscode/database';
 import { CatalogService } from './vscode/catalog';
 import type { HierarchyNode, Range } from './core/ast';
@@ -38,7 +43,21 @@ import { ScanGuard } from './vscode/safeMode';
 
 const LANGUAGES = ['verilog', 'systemverilog'];
 
+const [SURFER_OPEN_COMMAND, SURFER_ADD_SIGNAL_COMMAND, SURFER_TOGGLE_MENU_COMMAND] = SURFER_COMMAND_IDS;
+
 let scanGuard: ScanGuard | undefined;
+
+// The lite build ships without Surfer, so the module must stay off the
+// activation path entirely: a static import would load it (and its runtime
+// assets) before the variant is known.
+type SurferPanelClass = typeof SurferPanel;
+let surferPanelClass: SurferPanelClass | undefined;
+
+function loadSurferPanel(): SurferPanelClass {
+  const loaded: SurferPanelClass = surferPanelClass ?? require('./vscode/surferPanel').SurferPanel;
+  surferPanelClass = loaded;
+  return loaded;
+}
 
 /**
  * Settings that change *which* files the index - and therefore the relation
@@ -74,9 +93,10 @@ export function activate(context: vscode.ExtensionContext): void {
 }
 
 function activateUnsafe(context: vscode.ExtensionContext): void {
+  const lite = isLiteExtensionId(context.extension?.id);
   const log = vscode.window.createOutputChannel('RTLens');
   context.subscriptions.push(log);
-  log.appendLine('RTLens activating');
+  log.appendLine(lite ? 'RTLens Lite activating' : 'RTLens activating');
 
   const guard = new ScanGuard(context.workspaceState, (line) => log.appendLine(line));
   scanGuard = guard;
@@ -233,18 +253,20 @@ function activateUnsafe(context: vscode.ExtensionContext): void {
   }, 0);
 
   // --- Surfer waveform viewer --------------------------------------------
-  context.subscriptions.push(
-    vscode.window.registerCustomEditorProvider(
-      'rtlens.surferWaveform',
-      {
-        openCustomDocument: (uri) => new SurferDocument(uri),
-        resolveCustomEditor: (doc, panel) => {
-          SurferPanel.attach(panel, context.extensionUri, doc.uri);
+  if (!lite) {
+    context.subscriptions.push(
+      vscode.window.registerCustomEditorProvider(
+        SURFER_VIEW_TYPE,
+        {
+          openCustomDocument: (uri) => new SurferDocument(uri),
+          resolveCustomEditor: (doc, panel) => {
+            loadSurferPanel().attach(panel, context.extensionUri, doc.uri);
+          },
         },
-      },
-      { webviewOptions: { retainContextWhenHidden: true } },
-    ),
-  );
+        { webviewOptions: { retainContextWhenHidden: true } },
+      ),
+    );
+  }
 
   // --- commands ----------------------------------------------------------
   // Commands receive their arguments from the manifest, so the handlers take
@@ -461,40 +483,42 @@ function activateUnsafe(context: vscode.ExtensionContext): void {
 
   reg('hdl.connectView.showLog', () => log.show(true));
 
-  reg('hdl.connectView.openSurferWaveform', async (uri?: vscode.Uri) => {
-    const active = vscode.window.activeTextEditor;
-    let target = uri;
-    if (!target && active && /\.(vcd|fst|ghw)$/i.test(active.document.fileName)) {
-      target = active.document.uri;
-    }
-    if (!target) {
-      const files = await vscode.window.showOpenDialog({
-        canSelectMany: false,
-        filters: { Waveform: ['vcd', 'fst', 'ghw'] },
-      });
-      target = files?.[0];
-    }
-    if (target) {
-      SurferPanel.show(context.extensionUri, target);
-    }
-  });
+  if (!lite) {
+    reg(SURFER_OPEN_COMMAND, async (uri?: vscode.Uri) => {
+      const active = vscode.window.activeTextEditor;
+      let target = uri;
+      if (!target && active && /\.(vcd|fst|ghw)$/i.test(active.document.fileName)) {
+        target = active.document.uri;
+      }
+      if (!target) {
+        const files = await vscode.window.showOpenDialog({
+          canSelectMany: false,
+          filters: { Waveform: ['vcd', 'fst', 'ghw'] },
+        });
+        target = files?.[0];
+      }
+      if (target) {
+        loadSurferPanel().show(context.extensionUri, target);
+      }
+    });
 
-  reg('hdl.connectView.addSignalToSurfer', () => {
-    const editor = vscode.window.activeTextEditor;
-    const sel = editor ? selectionAt(svc, editor.document, editor.selection.active) : undefined;
-    if (!sel || !sel.word) {
-      void vscode.window.showInformationMessage('RTLens: put the cursor on a signal first');
-      return;
-    }
-    const path = (sel.instancePath ?? sel.mod.name).split('.').filter(Boolean);
-    if (!SurferPanel.addSignal(path, sel.word)) {
-      void vscode.window.showInformationMessage('RTLens: open a waveform in Surfer first');
-    }
-  });
+    reg(SURFER_ADD_SIGNAL_COMMAND, () => {
+      const editor = vscode.window.activeTextEditor;
+      const sel = editor ? selectionAt(svc, editor.document, editor.selection.active) : undefined;
+      if (!sel || !sel.word) {
+        void vscode.window.showInformationMessage('RTLens: put the cursor on a signal first');
+        return;
+      }
+      const path = (sel.instancePath ?? sel.mod.name).split('.').filter(Boolean);
+      if (!loadSurferPanel().addSignal(path, sel.word)) {
+        void vscode.window.showInformationMessage('RTLens: open a waveform in Surfer first');
+      }
+    });
 
-  reg('hdl.connectView.toggleSurferMenu', () => SurferPanel.toggleMenu());
+    reg(SURFER_TOGGLE_MENU_COMMAND, () => loadSurferPanel().toggleMenu());
 
-  context.subscriptions.push({ dispose: () => SurferPanel.disposeAll() });
+    context.subscriptions.push({ dispose: () => loadSurferPanel().disposeAll() });
+  }
 
   // `IndexService` does not watch the configuration itself: rescanning from two
   // places at once would index the workspace twice per change. This is the only
