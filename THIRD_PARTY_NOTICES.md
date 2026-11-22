@@ -2,14 +2,17 @@
 
 ## Surfer waveform viewer runtime
 
-RTLens ships a prebuilt copy of the [Surfer](https://gitlab.com/surfer-project/surfer)
-waveform viewer web runtime in the top-level `surfer/` directory.
+The full RTLens VSIX ships a prebuilt copy of the
+[Surfer](https://gitlab.com/surfer-project/surfer) waveform viewer web runtime
+in the top-level `surfer/` directory. The lite VSIX (`rtlens-lite`) omits the
+runtime and all Surfer-specific code; it contains only RTLens's own MIT-licensed
+code.
 
 - Project: Surfer - https://gitlab.com/surfer-project/surfer
 - Copyright: (c) the Surfer project contributors
 - License: European Union Public Licence v. 1.2 (EUPL-1.2)
-- Full licence text: [`licenses/EUPL-1.2.txt`](licenses/EUPL-1.2.txt), a verbatim
-  copy of `vendor/surfer/LICENSE-EUPL-1.2.txt`
+- Full licence text: `licenses/EUPL-1.2.txt`, a verbatim copy of
+  `vendor/surfer/LICENSE-EUPL-1.2.txt`
 
 Vendored runtime files:
 
@@ -21,9 +24,8 @@ Vendored runtime files:
 - `surfer/manifest.json`
 
 These bytes were extracted from the published `surfer-project.surfer` VSIX
-version `0.7.1001492`, **not** rebuilt from source. See
-[`surfer/ASSET_PROVENANCE.txt`](surfer/ASSET_PROVENANCE.txt) for the exact
-extraction path, the SHA-256 hash of every file, the local `index.html` edit
+version `0.7.1001492`, **not** rebuilt from source. See `surfer/ASSET_PROVENANCE.txt` for the exact extraction path, the SHA-256
+hash of every file, the local `index.html` edit
 (removal of a third-party analytics script and a missing favicon link), and the
 rebuild instructions.
 
