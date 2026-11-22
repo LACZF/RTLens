@@ -28,6 +28,7 @@ out/**/*.js.map
 tsconfig.json
 package-lock.json
 Makefile
+scripts/**
 DESIGN.md
 .gitignore
 .vscodeignore

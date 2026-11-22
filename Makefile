@@ -50,7 +50,7 @@ VSCE ?= npx --yes --ignore-scripts @vscode/vsce@4
 VSCE_PACKAGE_FLAGS ?= --allow-missing-repository --skip-license
 CODE ?= code
 
-.PHONY: help vsix package package-full package-lite vsix-verify install check compile test e2e contents contents-lite deps version clean distclean surfer-assets-check
+.PHONY: help vsix package package-full package-lite vsix-verify install check compile test e2e contents contents-lite deps version clean distclean surfer-assets-check surfer-wasm
 
 ## vsix: compile, run the tests, package both variants, then verify them (default target)
 vsix: check package vsix-verify
@@ -60,8 +60,12 @@ vsix: check package vsix-verify
 ## package: build both the full and the lite vsix
 package: package-full package-lite
 
+## surfer-wasm: rebuild vendored Surfer WASM/runtime from vendor/surfer submodule
+surfer-wasm:
+	./scripts/rebuild-surfer-wasm.sh
+
 ## package-full: package the full extension (ships the Surfer runtime)
-package-full: compile surfer-assets-check
+package-full: surfer-wasm compile surfer-assets-check
 	@mkdir -p $(DIST)
 	$(VSCE) package --no-dependencies --out $(VSIX) $(VSCE_PACKAGE_FLAGS)
 	@test -f $(VSIX) || { echo "vsce reported success but $(VSIX) is missing"; exit 1; }
