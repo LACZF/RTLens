@@ -1,6 +1,8 @@
 # hdl-connect-view - compile, test and package the VS Code extension.
 #
-#   make            compile + test + package -> dist/<name>-<version>.vsix
+#   make            compile + test + package both variants:
+#                     dist/<name>-<version>.vsix        (full, with Surfer)
+#                     dist/rtlens-lite-<version>.vsix   (lite, no Surfer)
 #   make help       every target, one line each
 #
 # Packaging needs the @vscode/vsce CLI. It is fetched on demand with npx, so
@@ -18,12 +20,17 @@
 .NOTPARALLEL:
 .DEFAULT_GOAL := vsix
 
-NAME    := $(shell node -p "require('./package.json').name")
-VERSION := $(shell node -p "require('./package.json').version")
-DIST    := dist
-VSIX    := $(DIST)/$(NAME)-$(VERSION).vsix
-OUT     := out
-STAMP   := node_modules/.deps-ok
+NAME      := $(shell node -p "require('./package.json').name")
+VERSION   := $(shell node -p "require('./package.json').version")
+DIST      := dist
+VSIX      := $(DIST)/$(NAME)-$(VERSION).vsix
+LITE_NAME := rtlens-lite
+LITE_VSIX := $(DIST)/$(LITE_NAME)-$(VERSION).vsix
+# build-lite.ts writes a transformed package.json + .vscodeignore here; vsce then
+# packages from this directory so the tracked root manifest is never mutated.
+STAGE     := $(DIST)/staging/$(LITE_NAME)
+OUT       := out
+STAMP     := node_modules/.deps-ok
 
 # Prebuilt Surfer viewer runtime shipped in surfer/. Integrity is checked against
 # the hashes recorded in surfer/ASSET_PROVENANCE.txt before packaging.
@@ -43,17 +50,77 @@ VSCE ?= npx --yes --ignore-scripts @vscode/vsce@4
 VSCE_PACKAGE_FLAGS ?= --allow-missing-repository --skip-license
 CODE ?= code
 
-.PHONY: help vsix package install check compile test e2e contents deps version clean distclean surfer-assets-check
+.PHONY: help vsix package package-full package-lite vsix-verify install check compile test e2e contents contents-lite deps version clean distclean surfer-assets-check
 
-## vsix: compile, run the tests, then package (default target)
-vsix: check package
+## vsix: compile, run the tests, package both variants, then verify them (default target)
+vsix: check package vsix-verify
 	@echo "packaged $(VSIX) ($$(du -h $(VSIX) | cut -f1))"
+	@echo "packaged $(LITE_VSIX) ($$(du -h $(LITE_VSIX) | cut -f1))"
 
-## package: package the compiled extension with vsce
-package: compile surfer-assets-check
+## package: build both the full and the lite vsix
+package: package-full package-lite
+
+## package-full: package the full extension (ships the Surfer runtime)
+package-full: compile surfer-assets-check
 	@mkdir -p $(DIST)
 	$(VSCE) package --no-dependencies --out $(VSIX) $(VSCE_PACKAGE_FLAGS)
 	@test -f $(VSIX) || { echo "vsce reported success but $(VSIX) is missing"; exit 1; }
+
+## package-lite: stage a Surfer-free tree, then package it as rtlens-lite
+package-lite: compile
+	@rm -rf $(STAGE)
+	@mkdir -p $(STAGE)
+	$(NODE) $(OUT)/tools/build-lite.js --source . --out $(STAGE)
+	cd $(STAGE) && $(VSCE) package --no-dependencies --out $(abspath $(LITE_VSIX)) $(VSCE_PACKAGE_FLAGS)
+	@test -f $(LITE_VSIX) || { echo "vsce reported success but $(LITE_VSIX) is missing"; exit 1; }
+
+## vsix-verify: assert both vsix files contain (and omit) the expected Surfer files
+vsix-verify: package
+	@printf '%s\n' \
+		'import json, os, sys, zipfile' \
+		'' \
+		'def fail(msg):' \
+		'    print("vsix-verify: " + msg, file=sys.stderr)' \
+		'    sys.exit(1)' \
+		'' \
+		'full, lite = sys.argv[1], sys.argv[2]' \
+		'for path in (full, lite):' \
+		'    if not os.path.isfile(path):' \
+		'        fail("missing " + path)' \
+		'' \
+		'def load(path):' \
+		'    with zipfile.ZipFile(path) as z:' \
+		'        names = set(z.namelist())' \
+		'        manifest = json.loads(z.read("extension/package.json").decode("utf-8"))' \
+		'    return names, manifest' \
+		'' \
+		'full_names, full_manifest = load(full)' \
+		'lite_names, lite_manifest = load(lite)' \
+		'' \
+		'if "extension/surfer/index.html" not in full_names:' \
+		'    fail("full vsix is missing extension/surfer/index.html")' \
+		'if "extension/surfer/surfer_bg.wasm" not in full_names:' \
+		'    fail("full vsix is missing extension/surfer/surfer_bg.wasm")' \
+		'if full_manifest.get("name") != "rtlens":' \
+		'    fail("full manifest name is %r, expected rtlens" % full_manifest.get("name"))' \
+		'' \
+		'if any(n.startswith("extension/surfer/") for n in lite_names):' \
+		'    fail("lite vsix still contains extension/surfer/ entries")' \
+		'if "extension/out/vscode/surferPanel.js" in lite_names:' \
+		'    fail("lite vsix still contains extension/out/vscode/surferPanel.js")' \
+		'if lite_manifest.get("name") != "rtlens-lite":' \
+		'    fail("lite manifest name is %r, expected rtlens-lite" % lite_manifest.get("name"))' \
+		'if "scripts" in lite_manifest:' \
+		'    fail("lite manifest still contains build scripts")' \
+		'' \
+		'lite_raw = json.dumps(lite_manifest)' \
+		'for needle in ("wave-file", "rtlens.surferWaveform", "openSurferWaveform", "addSignalToSurfer", "toggleSurferMenu"):' \
+		'    if needle in lite_raw:' \
+		'        fail("lite manifest still references " + needle)' \
+		'' \
+		'print("vsix-verify: full and lite packages look correct")' \
+		> $(DIST)/vsix-verify.py
+	@python3 $(DIST)/vsix-verify.py $(VSIX) $(LITE_VSIX)
 
 ## install: install the built vsix into the local VS Code
 install: vsix
@@ -78,10 +145,17 @@ test: compile
 e2e: compile
 	$(NODE) $(OUT)/tools/e2e.js
 
-## contents: list the files that would go into the vsix
+## contents: list the files that would go into the full vsix
 contents: compile
 	@# `vsce ls` takes none of the package flags, so it gets none of them.
 	$(VSCE) ls
+
+## contents-lite: list the files that would go into the lite vsix
+contents-lite: compile
+	@rm -rf $(STAGE)
+	@mkdir -p $(STAGE)
+	$(NODE) $(OUT)/tools/build-lite.js --source . --out $(STAGE)
+	cd $(STAGE) && $(VSCE) ls
 
 ## surfer-assets-check: verify vendored surfer/ assets against ASSET_PROVENANCE.txt
 surfer-assets-check:
@@ -122,6 +196,7 @@ help:
 	@echo 'hdl-connect-view $(VERSION) - targets:'
 	@grep -E '^## ' $(MAKEFILE_LIST) \
 		| sed -e 's/^## //' \
-		| awk -F': ' '{ printf "  \033[36m%-11s\033[0m %s\n", $$1, $$2 }'
+		| awk -F': ' '{ printf "  \033[36m%-13s\033[0m %s\n", $$1, $$2 }'
 	@echo
 	@echo '  vsix       -> $(VSIX)'
+	@echo '  lite       -> $(LITE_VSIX)'

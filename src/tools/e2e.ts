@@ -15,8 +15,22 @@ import { signalUsage } from '../core/nets';
 import { databaseStats, hashText, updateDatabase, type FileInput } from '../core/relations';
 import { buildModuleTopology, buildTopologyTree } from '../core/topology';
 import { renderFrameSvg, renderFramesSvg, topologyFileNames, type FrameInput } from '../core/topologySvg';
+import { makeLiteManifest } from './build-lite';
 
 const FIXTURES = path.resolve(__dirname, '../../test/fixtures');
+
+interface LiteCheckManifest {
+  readonly name: string;
+  readonly activationEvents?: readonly string[];
+  readonly contributes: {
+    readonly languages?: readonly { readonly id: string }[];
+    readonly customEditors?: readonly { readonly viewType: string }[];
+    readonly commands?: readonly { readonly command: string }[];
+    readonly menus?: Readonly<Record<string, readonly { readonly command: string }[]>>;
+    readonly viewsContainers?: { readonly activitybar?: readonly { readonly id: string }[] };
+    readonly views?: Readonly<Record<string, unknown>>;
+  };
+}
 
 function walk(dir: string, out: string[] = []): string[] {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -476,6 +490,45 @@ console.log('\n[12] module topology SVG');
       check('rendering matches the manifest', rendered.map((s) => s.fileName), names);
     }
   }
+}
+
+console.log('\n[13] lite manifest');
+{
+  const pkgPath = path.resolve(__dirname, '../../package.json');
+  const full = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as LiteCheckManifest;
+  const lite = makeLiteManifest(full);
+  const surfer = /surfer/i;
+
+  check('lite name', lite.name, 'rtlens-lite');
+  check('source name untouched', full.name, 'rtlens');
+  checkTrue(
+    'lite drops Surfer activation events',
+    !(lite.activationEvents ?? []).some((event) => surfer.test(event) || event.includes('wave-file')),
+    (lite.activationEvents ?? []).join(', '),
+  );
+  checkTrue(
+    'lite drops the wave-file language',
+    !(lite.contributes.languages ?? []).some((language) => language.id === 'wave-file'),
+  );
+  checkTrue('lite drops the custom editor', !lite.contributes.customEditors);
+  const liteCommands = (lite.contributes.commands ?? []).map((entry) => entry.command);
+  checkTrue(
+    'lite drops Surfer commands',
+    liteCommands.every((id) => !surfer.test(id)),
+    liteCommands.filter((id) => surfer.test(id)).join(', '),
+  );
+  const liteMenus = Object.entries(lite.contributes.menus ?? {});
+  checkTrue(
+    'lite drops Surfer menu entries',
+    liteMenus.every(([, entries]) => entries.every((entry) => !surfer.test(entry.command))),
+  );
+  checkTrue(
+    'lite drops empty menu groups',
+    liteMenus.every(([, entries]) => entries.length > 0),
+    liteMenus.map(([group, entries]) => `${group}:${entries.length}`).join(' '),
+  );
+  check('lite container id', lite.contributes.viewsContainers?.activitybar?.[0]?.id, 'rtlens-lite');
+  check('lite views key', Object.keys(lite.contributes.views ?? {})[0], 'rtlens-lite');
 }
 
 console.log(`\n${failures === 0 ? 'ALL CHECKS PASSED' : failures + ' CHECK(S) FAILED'}`);
