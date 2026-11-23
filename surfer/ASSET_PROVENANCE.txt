@@ -4,9 +4,9 @@ Surfer viewer runtime assets - provenance and integrity
 Built from submodule
 --------------------
   Repository     : https://gitlab.com/surfer-project/surfer.git
-  Pinned commit  : 7fccba41d539b0632214752954487321bfba125a
+  Pinned commit  : 3268fa9e520472c6546a1ccf5290445a3c6b3d7a
   Build command  : (cd vendor/surfer/surfer && trunk build --release --features vscode)
-  Built at (UTC) : 2026-11-23T10:14:01Z
+  Built at (UTC) : 2026-11-23T10:27:16Z
   trunk          : trunk 0.22.2
   rustc          : rustc 1.100.0 (0ef1bc386 2026-11-09)
   Script         : scripts/rebuild-surfer-wasm.sh
@@ -19,9 +19,9 @@ missing favicon link so RTLens webviews remain self-contained.
 
 Files and SHA-256 (sha256sum format, hashes of the shipped files)
 -----------------------------------------------------------------
-f42ab14d8ba5fa15ed0689f1589a4fe1de58387aecfa5063f1cb8d7759b95b9b  surfer/index.html
+2204fb919c4afd2a9d3f5b0a13c54d9e3c1d240d67b497e5c56c68dfb5661f22  surfer/index.html
 8c1581b9873e6d16e6db5744b159d6501f898cf28ca3e3b7d127bea27575a670  surfer/surfer.js
-be5736238daeeeebca4f7d21c56e69789c2c311db4a9c670de5773f7d46f4f9a  surfer/surfer_bg.wasm
+26f2783750c09e8302c75bb1486466d327aad331ca8694096b45c75e09840be4  surfer/surfer_bg.wasm
 29a667d482e12799c987c5c1986395cbf5bb2ffc67087b988dcc21bf8038deb2  surfer/integration.js
 c231c1cbb254a97ff8759811ff99f92cfa46e1362dbfc2b60cb6a7706fdac1b0  surfer/sw.js
 703651d724a90eafcb4ae9d924a94cdb36b6ce7150fd4590166ed2e2103c8fb8  surfer/manifest.json
