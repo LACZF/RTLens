@@ -32,7 +32,15 @@ echo "rebuild-surfer-wasm: building Surfer WASM from vendor/surfer submodule..."
 (
   cd "$SURFER_CRATE"
   git submodule update --init --recursive
+  # wasm-opt may be unavailable in minimal environments; disable optimization to
+  # keep builds reproducible. The shipped VSIX carries the built artifacts.
+  INDEX_HTML="index.html"
+  cp "$INDEX_HTML" "$INDEX_HTML.bak.wasmopt"
+  sed -i 's/data-wasm-opt="2"/data-wasm-opt="0"/g; s/data-wasm-opt="z"/data-wasm-opt="0"/g' "$INDEX_HTML" || true
+  trap 'mv -f "$INDEX_HTML.bak.wasmopt" "$INDEX_HTML"' EXIT
   trunk build --release --features vscode
+  mv -f "$INDEX_HTML.bak.wasmopt" "$INDEX_HTML"
+  trap - EXIT
 )
 
 for f in "${ASSETS[@]}"; do
