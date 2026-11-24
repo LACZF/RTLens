@@ -23,18 +23,21 @@ Vendored runtime files:
 - `surfer/sw.js`
 - `surfer/manifest.json`
 
-These bytes were extracted from the published `surfer-project.surfer` VSIX
-version `0.7.1001492`, **not** rebuilt from source. See `surfer/ASSET_PROVENANCE.txt` for the exact extraction path, the SHA-256
-hash of every file, the local `index.html` edit
-(removal of a third-party analytics script and a missing favicon link), and the
-rebuild instructions.
+These bytes are rebuilt from the pinned `vendor/surfer` source submodule with
+`scripts/rebuild-surfer-wasm.sh` (`trunk build --release --features vscode`),
+not extracted from a published VSIX. See `surfer/ASSET_PROVENANCE.txt` for the
+exact source commit and build time, the SHA-256 hash of every file, the local
+`index.html` edit (removal of a third-party analytics script and a missing
+favicon link), and the rebuild instructions.
 
 Corresponding source: the upstream Surfer source is vendored as the pinned git
 submodule at `vendor/surfer`, commit
-`d57253e092ea0e2ab7c058262470bf0d494e31ab` (local patches on upstream
+`956ea3c9b4fd89b06b7270df64447c30b0e6c526` (local patches on upstream
 `c2d17a6457bba6204143f3c6f7fd3c58cf893837` changing the variable-name default
-to `Local` and the hierarchy style to `Tree`; full history, not shallow),
-https://gitlab.com/surfer-project/surfer.git.
+to `Local`, hierarchy style to `Tree`, focus highlight to `Background`, and
+adding Ctrl multi-select, unified selection highlight, prefilled `&` computed
+expressions, field-only highlight, slice naming and platform-warning cleanup;
+full history, not shallow), https://gitlab.com/surfer-project/surfer.git.
 
 RTLens's own TypeScript/JavaScript source code remains licensed under the **MIT**
 license, as declared in `package.json`. The EUPL-1.2 applies only to the
