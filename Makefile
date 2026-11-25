@@ -50,7 +50,7 @@ VSCE ?= npx --yes --ignore-scripts @vscode/vsce@4
 VSCE_PACKAGE_FLAGS ?= --allow-missing-repository --skip-license
 CODE ?= code
 
-.PHONY: help vsix package package-full package-lite vsix-verify install check compile test e2e contents contents-lite deps version clean distclean surfer-assets-check surfer-wasm
+.PHONY: help vsix package package-full package-lite vsix-verify install check compile test test-scripts e2e contents contents-lite deps version clean distclean surfer-assets-check surfer-wasm
 
 ## vsix: compile, run the tests, package both variants, then verify them (default target)
 vsix: check package vsix-verify
@@ -65,7 +65,14 @@ surfer-wasm:
 	./scripts/rebuild-surfer-wasm.sh
 
 ## package-full: package the full extension (ships the Surfer runtime)
-package-full: surfer-wasm compile surfer-assets-check
+package-full: compile
+	@if ./scripts/check-surfer-wasm-deps.sh >/dev/null 2>&1; then \
+		echo "surfer-wasm-deps: rebuilding Surfer WASM from vendor/surfer..."; \
+		./scripts/rebuild-surfer-wasm.sh; \
+	else \
+		echo "surfer-wasm-deps: build environment unavailable; skipping Surfer WASM rebuild (using vendored prebuilt assets)."; \
+	fi
+	@$(MAKE) --no-print-directory surfer-assets-check
 	@mkdir -p $(DIST)
 	$(VSCE) package --no-dependencies --out $(VSIX) $(VSCE_PACKAGE_FLAGS)
 	@test -f $(VSIX) || { echo "vsce reported success but $(VSIX) is missing"; exit 1; }
@@ -80,51 +87,7 @@ package-lite: compile
 
 ## vsix-verify: assert both vsix files contain (and omit) the expected Surfer files
 vsix-verify: package
-	@printf '%s\n' \
-		'import json, os, sys, zipfile' \
-		'' \
-		'def fail(msg):' \
-		'    print("vsix-verify: " + msg, file=sys.stderr)' \
-		'    sys.exit(1)' \
-		'' \
-		'full, lite = sys.argv[1], sys.argv[2]' \
-		'for path in (full, lite):' \
-		'    if not os.path.isfile(path):' \
-		'        fail("missing " + path)' \
-		'' \
-		'def load(path):' \
-		'    with zipfile.ZipFile(path) as z:' \
-		'        names = set(z.namelist())' \
-		'        manifest = json.loads(z.read("extension/package.json").decode("utf-8"))' \
-		'    return names, manifest' \
-		'' \
-		'full_names, full_manifest = load(full)' \
-		'lite_names, lite_manifest = load(lite)' \
-		'' \
-		'if "extension/surfer/index.html" not in full_names:' \
-		'    fail("full vsix is missing extension/surfer/index.html")' \
-		'if "extension/surfer/surfer_bg.wasm" not in full_names:' \
-		'    fail("full vsix is missing extension/surfer/surfer_bg.wasm")' \
-		'if full_manifest.get("name") != "rtlens":' \
-		'    fail("full manifest name is %r, expected rtlens" % full_manifest.get("name"))' \
-		'' \
-		'if any(n.startswith("extension/surfer/") for n in lite_names):' \
-		'    fail("lite vsix still contains extension/surfer/ entries")' \
-		'if "extension/out/vscode/surferPanel.js" in lite_names:' \
-		'    fail("lite vsix still contains extension/out/vscode/surferPanel.js")' \
-		'if lite_manifest.get("name") != "rtlens-lite":' \
-		'    fail("lite manifest name is %r, expected rtlens-lite" % lite_manifest.get("name"))' \
-		'if "scripts" in lite_manifest:' \
-		'    fail("lite manifest still contains build scripts")' \
-		'' \
-		'lite_raw = json.dumps(lite_manifest)' \
-		'for needle in ("wave-file", "rtlens.surferWaveform", "openSurferWaveform", "addSignalToSurfer", "toggleSurferMenu"):' \
-		'    if needle in lite_raw:' \
-		'        fail("lite manifest still references " + needle)' \
-		'' \
-		'print("vsix-verify: full and lite packages look correct")' \
-		> $(DIST)/vsix-verify.py
-	@python3 $(DIST)/vsix-verify.py $(VSIX) $(LITE_VSIX)
+	@python3 scripts/vsix-verify.py $(VSIX) $(LITE_VSIX)
 
 ## install: install the built vsix into the local VS Code
 install: vsix
@@ -134,8 +97,8 @@ install: vsix
 		exit 1; }
 	$(CODE) --install-extension $(VSIX) --force
 
-## check: compile, unit tests and the fixture end-to-end check
-check: compile test e2e
+## check: compile, unit tests, helper-script tests and the fixture end-to-end check
+check: compile test test-scripts e2e
 
 ## compile: tsc -p ./
 compile: deps
@@ -144,6 +107,11 @@ compile: deps
 ## test: unit tests (out/test)
 test: compile
 	$(NODE) --test $(OUT)/test/
+
+## test-scripts: run the Python tests for the repo's helper scripts
+test-scripts:
+	python3 scripts/test_vsix_verify.py
+	python3 scripts/test_shell_compat.py
 
 ## e2e: end-to-end check over test/fixtures
 e2e: compile
@@ -178,9 +146,8 @@ surfer-assets-check:
 	done; \
 	echo "surfer-assets-check: all $(words $(SURFER_ASSETS)) vendored Surfer assets match surfer/ASSET_PROVENANCE.txt"
 
-## deps: install node dependencies and Surfer WASM build dependencies
+## deps: install node dependencies
 deps: $(STAMP)
-	./scripts/setup-surfer-wasm-deps.sh
 $(STAMP): package.json package-lock.json
 	$(NPM) install --no-audit --no-fund
 	@touch $@
