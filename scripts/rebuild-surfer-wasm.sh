@@ -1,12 +1,14 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#!/bin/sh
+set -eu
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SURFER_CRATE="$ROOT/vendor/surfer/surfer"
 DIST="$SURFER_CRATE/dist"
 OUT="$ROOT/surfer"
 PROVENANCE="$OUT/ASSET_PROVENANCE.txt"
-ASSETS=(index.html surfer.js surfer_bg.wasm integration.js sw.js manifest.json)
+# Space-separated on purpose: POSIX sh has no arrays. These fixed names contain
+# no whitespace or glob characters, so an unquoted `for f in $ASSETS` is safe.
+ASSETS="index.html surfer.js surfer_bg.wasm integration.js sw.js manifest.json"
 
 require_cmd() {
   if ! command -v "$1" >/dev/null 2>&1; then
@@ -36,14 +38,26 @@ echo "rebuild-surfer-wasm: building Surfer WASM from vendor/surfer submodule..."
   # keep builds reproducible. The shipped VSIX carries the built artifacts.
   INDEX_HTML="index.html"
   cp "$INDEX_HTML" "$INDEX_HTML.bak.wasmopt"
-  sed -i 's/data-wasm-opt="2"/data-wasm-opt="0"/g; s/data-wasm-opt="z"/data-wasm-opt="0"/g' "$INDEX_HTML" || true
-  trap 'mv -f "$INDEX_HTML.bak.wasmopt" "$INDEX_HTML"' EXIT
+  # Restore the pristine source file no matter how this subshell exits.
+  trap 'mv -f "$INDEX_HTML.bak.wasmopt" "$INDEX_HTML"' 0
+  # BSD sed needs a backup suffix for in-place edits, so use Python instead.
+  python3 - "$INDEX_HTML" <<'PY'
+import sys
+
+path = sys.argv[1]
+with open(path, encoding="utf-8") as handle:
+    html = handle.read()
+updated = html.replace('data-wasm-opt="2"', 'data-wasm-opt="0"')
+updated = updated.replace('data-wasm-opt="z"', 'data-wasm-opt="0"')
+with open(path, "w", encoding="utf-8") as handle:
+    handle.write(updated)
+PY
   trunk build --release --features vscode
   mv -f "$INDEX_HTML.bak.wasmopt" "$INDEX_HTML"
-  trap - EXIT
+  trap - 0
 )
 
-for f in "${ASSETS[@]}"; do
+for f in $ASSETS; do
   if [ ! -f "$DIST/$f" ]; then
     echo "rebuild-surfer-wasm: expected build output missing: $DIST/$f" >&2
     exit 1
@@ -51,7 +65,7 @@ for f in "${ASSETS[@]}"; do
 done
 
 mkdir -p "$OUT"
-for f in "${ASSETS[@]}"; do
+for f in $ASSETS; do
   cp "$DIST/$f" "$OUT/$f"
 done
 
@@ -87,8 +101,9 @@ if [ -n "$(git -C "$ROOT/vendor/surfer" status --porcelain --untracked-files=no)
   SUBMODULE_DIRTY=" (dirty worktree)"
 fi
 BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-TRUNK_VER="$(trunk --version 2>&1 | head -1 || true)"
-RUSTC_VER="$(rustc --version 2>&1 | head -1 || true)"
+# Version strings are informational only; still take the first line portably.
+TRUNK_VER="$(trunk --version 2>&1 | head -n 1 || true)"
+RUSTC_VER="$(rustc --version 2>&1 | head -n 1 || true)"
 
 {
   echo "Surfer viewer runtime assets - provenance and integrity"
@@ -112,7 +127,7 @@ RUSTC_VER="$(rustc --version 2>&1 | head -1 || true)"
   echo
   echo "Files and SHA-256 (sha256sum format, hashes of the shipped files)"
   echo "-----------------------------------------------------------------"
-  for f in "${ASSETS[@]}"; do
+  for f in $ASSETS; do
     sha256sum "$OUT/$f" | sed "s|  $OUT/|  surfer/|"
   done
 } > "$PROVENANCE"
