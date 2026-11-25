@@ -1,4 +1,5 @@
 [submodule "surfer"]
 	path = vendor/surfer
-	url = https://gitlab.com/surfer-project/surfer.git
+	url = https://github.com/LACZF/surfer.git
+	branch = develop
 	shallow = false
