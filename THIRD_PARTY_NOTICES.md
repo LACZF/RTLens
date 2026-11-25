@@ -32,11 +32,12 @@ favicon link), and the rebuild instructions.
 
 Corresponding source: the upstream Surfer source is vendored as the pinned git
 submodule at `vendor/surfer`, commit
-`956ea3c9b4fd89b06b7270df64447c30b0e6c526` (local patches on upstream
+`0382f9320dfbefcb037ce1edf91d7ae9fa28f058` (local patches on upstream
 `c2d17a6457bba6204143f3c6f7fd3c58cf893837` changing the variable-name default
 to `Local`, hierarchy style to `Tree`, focus highlight to `Background`, and
 adding Ctrl multi-select, unified selection highlight, prefilled `&` computed
-expressions, field-only highlight, slice naming and platform-warning cleanup;
+expressions, field-only highlight, slice naming, status-bar cursor delta display
+and platform-warning cleanup;
 full history, not shallow), https://gitlab.com/surfer-project/surfer.git.
 
 RTLens's own TypeScript/JavaScript source code remains licensed under the **MIT**
