@@ -34,6 +34,7 @@ DESIGN.md
 .vscodeignore
 # Local agent tooling state (git-ignored via .git/info/exclude); never ship it.
 .omo/**
+.debug-journal.md
 *.vsix
 **/*.ts
 **/.DS_Store
