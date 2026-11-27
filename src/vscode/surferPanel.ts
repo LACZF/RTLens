@@ -10,10 +10,10 @@ type PanelWebviewOptions = vscode.WebviewOptions & { readonly retainContextWhenH
 const ASSETS = ['manifest.json', 'surfer_bg.wasm', 'surfer.js', 'sw.js', 'integration.js'] as const;
 
 /**
- * Default config compiled into the pinned Surfer source. The shipped WASM is a published
- * prebuild and does not contain the submodule's local default-config commits, so the host
- * has to apply this config before the first waveform is loaded. Keep byte-for-byte in sync
- * with vendor/surfer/default_config.toml.
+ * Default config matching the pinned Surfer source. The shipped WASM is rebuilt from that
+ * submodule commit, but the host still applies this config before the first waveform loads
+ * so RTLens defaults are deterministic. Keep byte-for-byte in sync with
+ * vendor/surfer/default_config.toml.
  */
 const SURFER_DEFAULT_CONFIG = String.raw`default_variable_name_type = "Local"
 default_clock_highlight_type = "Line"
@@ -117,7 +117,7 @@ southwest = "GoToStart"
 keep_during_reload = true
 file_history_size = 10
 arrow_key_bindings = "Edge"
-primary_button_drag_behavior= "Cursor"
+primary_button_drag_behavior= "Zoom"
 
 [wcp]
 autostart = false
