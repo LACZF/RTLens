@@ -32,11 +32,11 @@ favicon link), and the rebuild instructions.
 
 Corresponding source: the upstream Surfer source is vendored as the pinned git
 submodule at `vendor/surfer`, commit
-`7cb6e3bc6d09bce8079c6d435beffef185476933` (local patches on upstream
+`753d9d41b0afb374d03273f7082e74b7b55205f7` (local patches on upstream
 `c2d17a6457bba6204143f3c6f7fd3c58cf893837` changing the variable-name default
 to `Local`, hierarchy style to `Tree`, focus highlight to `Background`, and
 adding Ctrl multi-select, unified selection highlight, prefilled `&` computed
-expressions, field-only highlight, slice naming, status-bar cursor delta display, expanded field rows keeping selection on repeat clicks,
+expressions, computed signal result width, computed signal source edge cleanup, drag-to-zoom selection, field-only highlight, slice naming, status-bar cursor delta display, expanded field rows keeping selection on repeat clicks,
 and platform-warning cleanup;
 full history, not shallow), https://gitlab.com/surfer-project/surfer.git.
 
