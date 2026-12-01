@@ -79,8 +79,8 @@
   ],
   "wordPattern": "(-?\\d*\\.\\d\\w*)|([^\\`\\~\\!\\@\\#\\%\\^\\&\\*\\(\\)\\-\\=\\+\\[\\{\\]\\}\\\\\\|\\;\\:\\'\\\"\\,\\.\\<\\>\\/\\?\\s]+)",
   "indentationRules": {
-    "increaseIndentPattern": "^((?!\\/\\/).)*(\\{[^}\"'`]*|\\([^)\"'`]*|\\b(begin|case|casex|casez|class|covergroup|function|task|specify|sequence|randcase|table)\\b(?!.*\\bend)\\s*$)",
-    "decreaseIndentPattern": "^\\s*[)}\\]]"
+    "increaseIndentPattern": "^((?!\\/\\/).)*(\\{[^}\"'`]*|\\([^)\"'`]*\\s*(//.*)?$|\\[[^\\]\"'`]*\\s*(//.*)?$|\\b(begin|case(x|z)?|class|clocking|config|covergroup|fork|function|generate|interface|module|package|primitive|program|property|randcase|randsequence|sequence|specify|table|task)\\b(?![\\s\\S]*\\b(end|endcase|endclass|endclocking|endconfig|endfunction|endgenerate|endgroup|endinterface|endmodule|endpackage|endprimitive|endprogram|endproperty|endsequence|endspecify|endtable|endtask|join|join_any|join_none)\\b))",
+    "decreaseIndentPattern": "^\\s*(\\b(end|endcase|endclass|endclocking|endconfig|endfunction|endgenerate|endgroup|endinterface|endmodule|endpackage|endprimitive|endprogram|endproperty|endsequence|endspecify|endtable|endtask|join|join_any|join_none)\\b|[}\\])])"
   },
   "folding": {
     "markers": {
