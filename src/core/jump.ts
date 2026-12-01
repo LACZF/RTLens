@@ -14,7 +14,7 @@
 
 import { tokenize, type Range } from './lexer';
 import type { HdlIndex } from './index';
-import { resolvePath, resolveMacro, wordAtToken } from './resolve';
+import { resolveWord, resolveMacro, wordAtToken } from './resolve';
 import type { DeclKind } from './resolve';
 
 /** One saved relation: where an identifier sits and where it lands. */
@@ -76,11 +76,8 @@ export function buildFileJumps(index: HdlIndex, file: string, source: string): F
       lastLine = line;
       lastMod = mod;
     }
-    // One name is by far the common case, and splitting it would allocate an
-    // array per identifier in the file.
-    const path = word.fullPath.includes('.') ? word.fullPath.split('.') : [word.fullPath];
     const macro = word.isMacro ? resolveMacro(index, word.name, file) : undefined;
-    const resolution = macro && macro.ok ? macro : resolvePath(index, mod, path);
+    const resolution = macro && macro.ok ? macro : resolveWord(index, mod, word);
     if (!resolution.ok) {
       continue;
     }
@@ -103,7 +100,7 @@ export function buildFileJumps(index: HdlIndex, file: string, source: string): F
         entry.target = { file: target.file, range: target.nameRange };
       }
     } else {
-      entry.target = { file: decl.file, range: decl.nameRange };
+      entry.target = { file: decl.siteFile ?? decl.file, range: decl.definitionRange ?? decl.nameRange };
     }
     if (entry.target) {
       targetFiles.add(entry.target.file);

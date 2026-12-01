@@ -18,6 +18,7 @@ import type {
   ModuleDef,
   ParamDecl,
   PortDecl,
+  TypeRef,
   VarDecl,
 } from './ast';
 
@@ -31,6 +32,10 @@ export interface ScopeIndex {
   decls: Map<string, VarDecl>;
   /** Function/task name -> function, first wins. */
   funcs: Map<string, FunctionDecl>;
+  /** Function/task name -> every declaration with that name, in source order. */
+  methodsByName?: Map<string, FunctionDecl[]>;
+  /** Argument type name -> the type of the first argument declared with it. */
+  argsByType?: Map<string, TypeRef>;
   /** Argument name -> the argument of the first function that declares it. */
   args: Map<string, PortDecl>;
   /** Instance name or `genPrefix.name` -> instance and its position. */
@@ -109,12 +114,26 @@ export function scopeIndexOf(mod: ModuleDef): ScopeIndex {
       seeGenerate(d.generate);
     }
   }
+  const methodsByName = new Map<string, FunctionDecl[]>();
+  const argsByType = new Map<string, TypeRef>();
   for (const f of mod.funcs) {
     setIfAbsent(index.funcs, f.name, f);
+    const sameName = methodsByName.get(f.name);
+    if (sameName) {
+      sameName.push(f);
+    } else {
+      methodsByName.set(f.name, [f]);
+    }
     for (const a of f.args) {
       setIfAbsent(index.args, a.name, a);
+      const dt = a.dataType;
+      if (dt.t === 'user' || dt.t === 'interface') {
+        setIfAbsent(argsByType, dt.name, { name: dt.name, kind: dt.t });
+      }
     }
   }
+  index.methodsByName = methodsByName;
+  index.argsByType = argsByType;
   mod.instances.forEach((inst, idx) => {
     setIfAbsent(index.instances, inst.name, { inst, idx });
     setIfAbsent(index.instances, withGenPrefix(inst), { inst, idx });

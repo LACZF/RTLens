@@ -43,6 +43,68 @@ export interface ConstExpr {
 export const UNKNOWN_EXPR: ConstExpr = { raw: '' };
 
 // ---------------------------------------------------------------------------
+// Symbol identity and declaration metadata
+// ---------------------------------------------------------------------------
+
+/** Stable identifier for one declared symbol, equal across re-indexes. */
+export type SymbolId = string;
+
+/** Qualifiers written on a function/task declaration. */
+export interface MethodModifiers {
+  virtual?: boolean;
+  pureVirtual?: boolean;
+  override?: boolean;
+  extern?: boolean;
+  prototype?: boolean;
+  static?: boolean;
+  local?: boolean;
+  protected?: boolean;
+  automatic?: boolean;
+}
+
+/** Navigation metadata shared by every subroutine-like declaration. */
+export interface MethodMeta {
+  methodKind?: 'function' | 'task' | 'constructor';
+  modifiers?: MethodModifiers;
+  /** Class that declares the method, when it sits inside one. */
+  ownerClass?: string;
+  /** Declaration site: the prototype/header. */
+  declRange?: Range;
+  /** Body site, when the declaration and the body are written apart. */
+  defRange?: Range;
+  /** True when a body was found for the declaration. */
+  hasBody?: boolean;
+  symbolId?: SymbolId;
+}
+
+/** Class-specific metadata carried by a class `ModuleDef`. */
+export interface ClassMeta {
+  extendsName?: string;
+  implementsNames?: string[];
+  isVirtual?: boolean;
+  isInterfaceClass?: boolean;
+}
+
+/** A named type reference, optionally with the site it was written at. */
+export interface TypeRef {
+  name: string;
+  range?: Range;
+  kind?: 'user' | 'interface';
+}
+
+/**
+ * Build the deterministic id of one declaration.
+ *
+ * The id is derived only from data the parser already keeps, so parsing the
+ * same file twice yields the same id; a change to the declaration's extent
+ * changes it, which is what a symbol-based navigation feature wants.
+ */
+export function makeSymbolId(file: string, kind: string, name: string, range: Range): SymbolId {
+  const { start, end } = range;
+  return `${file}|${kind}|${name}|${start.line}:${start.character}-${end.line}:${end.character}`;
+}
+
+// ---------------------------------------------------------------------------
 // Ports
 // ---------------------------------------------------------------------------
 
@@ -86,6 +148,8 @@ export interface PortDecl {
    * and "an interface port has no direction of its own".
    */
   declaredType?: string;
+  /** The port's type as a navigable reference, when it names one. */
+  typeRef?: TypeRef;
 }
 
 // ---------------------------------------------------------------------------
@@ -168,9 +232,11 @@ export interface VarDecl {
    * generator leave it alone.
    */
   local?: boolean;
+  /** The variable's type as a navigable reference, when it names one. */
+  typeRef?: TypeRef;
 }
 
-export interface FunctionDecl {
+export interface FunctionDecl extends MethodMeta {
   name: string;
   kind: 'function' | 'task';
   returnType?: DataType;
@@ -254,6 +320,12 @@ export interface CallSite {
   ownerRange?: Range;
   /** Top-level argument count. */
   argCount: number;
+  /** Dotted receiver before the callee, e.g. `['obj', 'inner']` for `obj.inner.f()`. */
+  receiverPath?: string[];
+  callKind?: 'plain' | 'pkg' | 'method' | 'ctor' | 'super' | 'this';
+  /** A resolution rule that does not fall out of the source alone. */
+  resolveHint?: 'external-bare-task' | 'header-default';
+  targetSymbolId?: SymbolId;
 }
 
 // ---------------------------------------------------------------------------
@@ -355,6 +427,10 @@ export interface ModuleDef {
    * current class.
    */
   superClass?: string;
+  /** Class-only details: implemented interfaces, virtual/interface markers. */
+  classMeta?: ClassMeta;
+  /** Stable id of this definition, for symbol-based navigation. */
+  symbolId?: SymbolId;
   /** Absolute file path. */
   file: string;
   range: Range;

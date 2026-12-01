@@ -7,11 +7,12 @@
  */
 
 import { parseSource } from './parser';
-import type { ModuleDef, ModuleKind, PortDecl, VarDecl, ParamDecl, FunctionDecl, FileScopeDecls, DataType, InstanceSite, MacroDef } from './ast';
+import type { CallSite, ModuleDef, ModuleKind, PortDecl, VarDecl, ParamDecl, FunctionDecl, FileScopeDecls, DataType, InstanceSite, MacroDef, MethodModifiers, Range, SymbolId } from './ast';
 import { MapScope, typeWidth } from './fold';
 import { buildFileJumps, lookupInTable, type FileJumps, type JumpEntry } from './jump';
 import { unresolvedInstances } from './problems';
 import { invalidateScopeIndex, scopeIndexOf } from './scopeIndex';
+import { resolveSubroutine, splitScopePath, subroutineKind, symbolIdOf } from './subroutine';
 
 /**
  * How many files keep their saved relations at once, and how many relations
@@ -41,6 +42,63 @@ export interface IndexStats {
   modules: number;
   unresolvedInstances: number;
   parseMs: number;
+}
+
+/** One place a class/interface method is written: a declaration or a body. */
+export interface MethodSite {
+  /** File that holds this site. */
+  file: string;
+  /** Module the `FunctionDecl` was found in, for scope and ownership queries. */
+  module: ModuleDef;
+  /** The IR declaration behind this site. */
+  decl: FunctionDecl;
+  /** Identifier range - the jump target. */
+  nameRange: Range;
+  /** Whole declaration / body extent. */
+  range: Range;
+  /** True when this site carries the method body. */
+  hasBody: boolean;
+  /** Stable identity of the site; equal to the declaration's id when it has one. */
+  symbolId: SymbolId;
+}
+
+/**
+ * A class/interface method after its declaration and any out-of-class body have
+ * been reconciled.
+ *
+ * The parser may write `extern function void run();` inside class `C` and
+ * `function void C::run();` in another file as two separate declarations. The
+ * record joins them by owner and name; a method with only a body has the same
+ * site as both declaration and definition.
+ */
+export interface MethodRecord {
+  /** Owner as written: `C`, or a qualified `pkg::C`. */
+  owner: string;
+  /** Method name; `new` for a constructor. */
+  name: string;
+  kind: 'function' | 'task' | 'constructor';
+  /** Stable id of the reconciled symbol. */
+  symbolId: SymbolId;
+  /** Qualifiers from the declaration, falling back to the body. */
+  modifiers?: MethodModifiers;
+  /** Declaration / prototype site, when one exists (else the body site). */
+  declaration: MethodSite;
+  /** Body site, when one exists (else the declaration site). */
+  definition: MethodSite;
+  /** Every contributing site, declaration first, in deterministic order. */
+  sites: MethodSite[];
+}
+
+/** One method site a file contributed, so removal can take it back. */
+interface MethodContribution {
+  owner: string;
+  name: string;
+  site: MethodSite;
+}
+
+interface IndexedCallSite {
+  mod: ModuleDef;
+  site: CallSite;
 }
 
 /**
@@ -115,6 +173,18 @@ export class HdlIndex {
   /** Tables built so far - read by tests to see the cache at work. */
   private jumpBuilds = 0;
   /**
+   * Class/interface methods, keyed by owner and name. The sites are kept apart
+   * from the reconciled record so a body written in another file can be added
+   * or removed without rebuilding the whole table.
+   */
+  private methodSites = new Map<string, Map<string, MethodSite[]>>();
+  /** File -> the method sites it contributed, so `removeFile` can take them back. */
+  private methodContribsByFile = new Map<string, MethodContribution[]>();
+  /** `${owner}\0${name}` -> the reconciled record. */
+  private methodRecords = new Map<string, MethodRecord>();
+  private callSitesByName = new Map<string, IndexedCallSite[]>();
+  private callSitesByFile = new Map<string, IndexedCallSite[]>();
+  /**
    * Reverse instance edges, module name -> the sites that instantiate it.
    * Maintained incrementally by `addFile`/`removeFile` (see {@link addEdges}),
    * so a reverse query never scans the whole index.
@@ -186,6 +256,21 @@ export class HdlIndex {
         }
       }
     }
+    return this.registerModules(file, mods);
+  }
+
+  /**
+   * Register already-parsed module definitions for `file`, replacing whatever
+   * the index held for it. `addFile` parses first and lands here; this entry
+   * point is for IR produced elsewhere (tests, an external parser).
+   */
+  addModules(file: string, mods: ModuleDef[]): ModuleDef[] {
+    this.removeFile(file);
+    this.parsed.add(file);
+    return this.registerModules(file, mods);
+  }
+
+  private registerModules(file: string, mods: ModuleDef[]): ModuleDef[] {
     if (mods.length > 0) {
       // `moduleAtLine` binary-searches this list, so source order has to be the
       // invariant. The parser already emits modules in that order; sorting here
@@ -212,6 +297,10 @@ export class HdlIndex {
       this.classifyImportedRefs(m);
     }
     this.lendHeaderDecls(file);
+    this.addCallSites(file, mods);
+    const methodKeys = this.addMethods(file, mods);
+    this.invalidateMethodJumpTables(methodKeys);
+    this.annotateCallSites(file, methodKeys);
     // A name that did not resolve before may resolve now, so saved misses are
     // stale even though saved hits are not.
     this.missEpoch++;
@@ -389,6 +478,10 @@ export class HdlIndex {
         this.dropJumpTable(other);
       }
     }
+    this.removeCallSites(file);
+    // A body that vanished can change which file a method jump lands in even
+    // though that file itself did not change, so the method tables go first.
+    this.invalidateMethodJumpTables(this.removeMethods(file));
     // A header is in the index without holding a module, so the bookkeeping
     // below has to happen before the early return.
     const wasHeader = this.headerScope.delete(file);
@@ -433,6 +526,11 @@ export class HdlIndex {
     this.parsed.clear();
     this.jumpTables.clear();
     this.jumpEntries = 0;
+    this.methodSites.clear();
+    this.methodContribsByFile.clear();
+    this.methodRecords.clear();
+    this.callSitesByName.clear();
+    this.callSitesByFile.clear();
     this.parentIndex.clear();
     this.fileEdges.clear();
     this.edgeEpochValue++;
@@ -808,6 +906,435 @@ export class HdlIndex {
     return undefined;
   }
 
+  /**
+   * The method `owner::name` after reconciling an in-class declaration with an
+   * out-of-class body, or undefined when the owner declares no such method.
+   *
+   * `owner` may be written exactly as the class/interface is named, or as a
+   * qualified `pkg::C`; an exact owner wins and the last `::` segment is the
+   * fallback. When the owner does not declare the name itself, its implemented
+   * interfaces and superclass are searched, in that order, so an inherited
+   * method resolves without a second lookup in the caller.
+   */
+  findMethod(owner: string, name: string, fromFile?: string): MethodRecord | undefined {
+    const seenOwners = new Set<string>();
+    const seenModules = new Set<ModuleDef>();
+    const walk = (ownerName: string): MethodRecord | undefined => {
+      for (const key of this.ownerKeyCandidates(ownerName, fromFile)) {
+        if (seenOwners.has(key)) {
+          continue;
+        }
+        seenOwners.add(key);
+        const hit = this.methodRecords.get(methodKey(key, name));
+        if (hit) {
+          return hit;
+        }
+      }
+      const mod = this.findOwnerModule(ownerName, fromFile);
+      if (!mod || seenModules.has(mod)) {
+        return undefined;
+      }
+      seenModules.add(mod);
+      const parents: string[] = [];
+      const base = mod.classMeta?.extendsName ?? mod.superClass;
+      if (base) {
+        parents.push(base);
+      }
+      for (const impl of mod.classMeta?.implementsNames ?? []) {
+        parents.push(impl);
+      }
+      for (const parent of parents) {
+        const hit = walk(parent);
+        if (hit) {
+          return hit;
+        }
+      }
+      return undefined;
+    };
+    return walk(owner);
+  }
+
+  /**
+   * Every method the owner declares, sorted by name. Inherited methods are not
+   * included: `findMethod` is the lookup that walks the hierarchy.
+   */
+  methodsOf(owner: string, fromFile?: string): MethodRecord[] {
+    const key = this.pickOwnerKey(owner, fromFile);
+    if (key === undefined) {
+      return [];
+    }
+    const byName = this.methodSites.get(key);
+    if (!byName) {
+      return [];
+    }
+    const out: MethodRecord[] = [];
+    for (const name of [...byName.keys()].sort(compareText)) {
+      const record = this.methodRecords.get(methodKey(key, name));
+      if (record) {
+        out.push(record);
+      }
+    }
+    return out;
+  }
+
+  private collectMethodContributions(file: string, mods: ModuleDef[]): MethodContribution[] {
+    const out: MethodContribution[] = [];
+    for (const mod of mods) {
+      const classLike =
+        mod.kind === 'class' ||
+        mod.kind === 'interface' ||
+        mod.classMeta?.isInterfaceClass === true;
+      for (const decl of mod.funcs) {
+        const owner = decl.ownerClass ?? (classLike ? mod.name : undefined);
+        if (!owner) {
+          continue;
+        }
+        const hasBody = functionHasBody(decl);
+        const declRange = decl.declRange;
+        const defRange = decl.defRange;
+        if (declRange && defRange && !sameRange(declRange, defRange)) {
+          out.push({
+            owner,
+            name: decl.name,
+            site: makeMethodSite(file, mod, decl, declRange, false),
+          });
+          out.push({
+            owner,
+            name: decl.name,
+            site: makeMethodSite(file, mod, decl, defRange, true),
+          });
+        } else {
+          const nameRange = defRange ?? declRange ?? decl.nameRange;
+          out.push({
+            owner,
+            name: decl.name,
+            site: makeMethodSite(file, mod, decl, nameRange, hasBody),
+          });
+        }
+      }
+    }
+    return out;
+  }
+
+  private addMethods(file: string, mods: ModuleDef[]): Set<string> {
+    const contributions = this.collectMethodContributions(file, mods);
+    if (contributions.length === 0) {
+      return new Set();
+    }
+    this.methodContribsByFile.set(file, contributions);
+    const keys = new Set<string>();
+    for (const contribution of contributions) {
+      let byName = this.methodSites.get(contribution.owner);
+      if (!byName) {
+        byName = new Map();
+        this.methodSites.set(contribution.owner, byName);
+      }
+      const list = byName.get(contribution.name);
+      if (list) {
+        list.push(contribution.site);
+      } else {
+        byName.set(contribution.name, [contribution.site]);
+      }
+      keys.add(methodKey(contribution.owner, contribution.name));
+    }
+    for (const key of keys) {
+      this.refreshMethodRecord(key);
+    }
+    return keys;
+  }
+
+  private addCallSites(file: string, mods: ModuleDef[]): void {
+    const refs: IndexedCallSite[] = [];
+    for (const mod of mods) {
+      for (const site of mod.calls ?? []) {
+        refs.push({ mod, site });
+      }
+    }
+    if (refs.length === 0) {
+      return;
+    }
+    this.callSitesByFile.set(file, refs);
+    for (const ref of refs) {
+      const list = this.callSitesByName.get(ref.site.name);
+      if (list) {
+        list.push(ref);
+      } else {
+        this.callSitesByName.set(ref.site.name, [ref]);
+      }
+    }
+  }
+
+  private removeCallSites(file: string): void {
+    const refs = this.callSitesByFile.get(file);
+    if (!refs) {
+      return;
+    }
+    this.callSitesByFile.delete(file);
+    for (const ref of refs) {
+      const list = this.callSitesByName.get(ref.site.name);
+      if (!list) {
+        continue;
+      }
+      const at = list.indexOf(ref);
+      if (at >= 0) {
+        list.splice(at, 1);
+      }
+      if (list.length === 0) {
+        this.callSitesByName.delete(ref.site.name);
+      }
+    }
+  }
+
+  private annotateCallSites(file: string, methodKeys: Set<string>): void {
+    const names = new Set<string>();
+    for (const ref of this.callSitesByFile.get(file) ?? []) {
+      names.add(ref.site.name);
+    }
+    for (const key of methodKeys) {
+      names.add(splitMethodKey(key).name);
+    }
+    for (const name of names) {
+      for (const ref of this.callSitesByName.get(name) ?? []) {
+        if (ref.site.targetSymbolId) {
+          continue;
+        }
+        const symbolId = this.resolveCallSite(ref);
+        if (symbolId) {
+          ref.site.targetSymbolId = symbolId;
+        }
+      }
+    }
+  }
+
+  private resolveCallSite(ref: IndexedCallSite): SymbolId | undefined {
+    const { mod, site } = ref;
+    const qualified = site.fullPath.includes('::');
+    const receiverPath =
+      site.receiverPath ??
+      (!qualified && site.fullPath.includes('.') ? site.fullPath.split('.').slice(0, -1) : undefined);
+    const qualifier = qualified ? splitScopePath(site.fullPath).slice(0, -1) : undefined;
+    return resolveSubroutine(this, mod, {
+      name: site.name,
+      receiverPath,
+      qualifier,
+      callKind: site.callKind,
+      resolveHint: site.resolveHint,
+      fullPath: site.fullPath,
+    })?.symbolId;
+  }
+
+  private removeMethods(file: string): Set<string> {
+    const contributions = this.methodContribsByFile.get(file);
+    if (!contributions) {
+      return new Set();
+    }
+    this.methodContribsByFile.delete(file);
+    const keys = new Set<string>();
+    for (const contribution of contributions) {
+      keys.add(methodKey(contribution.owner, contribution.name));
+      const byName = this.methodSites.get(contribution.owner);
+      const list = byName?.get(contribution.name);
+      if (!list) {
+        continue;
+      }
+      const at = list.indexOf(contribution.site);
+      if (at >= 0) {
+        list.splice(at, 1);
+      }
+      if (list.length === 0) {
+        byName?.delete(contribution.name);
+      }
+      if (byName && byName.size === 0) {
+        this.methodSites.delete(contribution.owner);
+      }
+    }
+    for (const key of keys) {
+      this.refreshMethodRecord(key);
+    }
+    return keys;
+  }
+
+  private refreshMethodRecord(key: string): void {
+    const { owner, name } = splitMethodKey(key);
+    const byName = this.methodSites.get(owner);
+    const sites = byName?.get(name);
+    if (!byName || !sites || sites.length === 0) {
+      this.methodRecords.delete(key);
+      if (byName) {
+        byName.delete(name);
+        if (byName.size === 0) {
+          this.methodSites.delete(owner);
+        }
+      }
+      return;
+    }
+    this.methodRecords.set(key, this.buildMethodRecord(owner, name, sites));
+  }
+
+  private buildMethodRecord(owner: string, name: string, raw: MethodSite[]): MethodRecord {
+    const sites = [...raw].sort(compareMethodSites);
+    let declaration: MethodSite | undefined;
+    let definition: MethodSite | undefined;
+    for (const site of sites) {
+      if (site.hasBody) {
+        definition ??= site;
+      } else {
+        declaration ??= site;
+      }
+    }
+    const first = declaration ?? definition ?? sites[0];
+    const kind = subroutineKind(first.decl);
+    const explicit = declaration?.decl.symbolId ?? definition?.decl.symbolId;
+    const symbolId = explicit ?? symbolIdOf(first.module, first.decl);
+    const declarationSite = declaration ?? definition ?? first;
+    const definitionSite = definition ?? declaration ?? first;
+    const withId = (site: MethodSite): MethodSite => ({
+      ...site,
+      symbolId,
+    });
+    return {
+      owner,
+      name,
+      kind,
+      symbolId,
+      modifiers: declarationSite.decl.modifiers ?? definitionSite.decl.modifiers,
+      declaration: withId(declarationSite),
+      definition: withId(definitionSite),
+      sites: sites.map(withId),
+    };
+  }
+
+  /**
+   * Drop the cached jump tables whose result an owner/name change can alter:
+   * the files that write the method and the files that call or reference its
+   * name. A table that never mentions the name stays valid.
+   */
+  private invalidateMethodJumpTables(keys: Set<string>): void {
+    if (keys.size === 0 || this.jumpTables.size === 0) {
+      return;
+    }
+    const names = new Set<string>();
+    const files = new Set<string>();
+    for (const key of keys) {
+      const { owner, name } = splitMethodKey(key);
+      names.add(name);
+      for (const mod of this.modulesForOwner(owner)) {
+        files.add(mod.file);
+      }
+      const sites = this.methodSites.get(owner)?.get(name);
+      if (sites) {
+        for (const site of sites) {
+          files.add(site.file);
+        }
+      }
+    }
+    for (const file of [...this.jumpTables.keys()]) {
+      if (files.has(file) || this.fileMentionsMethods(file, names)) {
+        this.dropJumpTable(file);
+      }
+    }
+  }
+
+  private fileMentionsMethods(file: string, names: Set<string>): boolean {
+    const mods = this.byFile.get(file);
+    if (!mods) {
+      return false;
+    }
+    for (const mod of mods) {
+      for (const site of mod.calls ?? []) {
+        if (names.has(site.name)) {
+          return true;
+        }
+      }
+      for (const ref of mod.refs) {
+        if ((ref.kind === 'function' || ref.kind === 'unknown') && names.has(ref.name)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private modulesForOwner(owner: string): ModuleDef[] {
+    const exact = this.byName.get(owner);
+    if (exact && exact.length > 0) {
+      return exact;
+    }
+    const leaf = lastSegment(owner);
+    return leaf === owner ? [] : this.byName.get(leaf) ?? [];
+  }
+
+  private pickOwnerKey(owner: string, fromFile?: string, skipExact = false): string | undefined {
+    if (!skipExact && this.methodSites.has(owner)) {
+      return owner;
+    }
+    const leaf = lastSegment(owner);
+    const candidates: string[] = [];
+    for (const [key, byName] of this.methodSites) {
+      if (key !== owner && byName.size > 0 && lastSegment(key) === leaf) {
+        candidates.push(key);
+      }
+    }
+    if (candidates.length === 0) {
+      return undefined;
+    }
+    if (candidates.length === 1) {
+      return candidates[0];
+    }
+    candidates.sort(compareText);
+    if (fromFile) {
+      const dir = dirname(fromFile);
+      for (const key of candidates) {
+        const mod = this.findOwnerModule(key, fromFile);
+        if (mod && dirname(mod.file) === dir) {
+          return key;
+        }
+      }
+    }
+    return candidates[0];
+  }
+
+  private ownerKeyCandidates(owner: string, fromFile?: string): string[] {
+    const exact = this.pickOwnerKey(owner, fromFile);
+    const fallback = this.pickOwnerKey(owner, fromFile, true);
+    const out: string[] = [];
+    if (exact !== undefined) {
+      out.push(exact);
+    }
+    if (fallback !== undefined && fallback !== exact) {
+      out.push(fallback);
+    }
+    return out;
+  }
+
+  private findOwnerModule(owner: string, fromFile?: string): ModuleDef | undefined {
+    const exact = this.pickOwnerModule(this.byName.get(owner), fromFile);
+    if (exact) {
+      return exact;
+    }
+    const leaf = lastSegment(owner);
+    return leaf === owner ? undefined : this.pickOwnerModule(this.byName.get(leaf), fromFile);
+  }
+
+  private pickOwnerModule(list: ModuleDef[] | undefined, fromFile?: string): ModuleDef | undefined {
+    if (!list || list.length === 0) {
+      return undefined;
+    }
+    const classLike = list.filter(
+      (m) => m.kind === 'class' || m.kind === 'interface' || m.classMeta?.isInterfaceClass === true,
+    );
+    const pool = classLike.length > 0 ? classLike : list;
+    if (fromFile) {
+      const dir = dirname(fromFile);
+      const same = pool.find((m) => dirname(m.file) === dir);
+      if (same) {
+        return same;
+      }
+    }
+    const meta = pool.find((m) => m.classMeta !== undefined || m.superClass !== undefined);
+    return meta ?? pool[0];
+  }
+
   /** Ports of a module by name, for connection lookups. */
   portMap(mod: ModuleDef | undefined): Map<string, PortDecl> {
     const m = new Map<string, PortDecl>();
@@ -906,6 +1433,64 @@ export class HdlIndex {
     const hit = this.findDecl(mod, name);
     return hit && hit.kind === 'var' && hit.decl.kind === 'typedef' ? hit.decl.underlying : undefined;
   }
+}
+
+function methodKey(owner: string, name: string): string {
+  return `${owner}\u0000${name}`;
+}
+
+function splitMethodKey(key: string): { owner: string; name: string } {
+  const sep = key.indexOf('\u0000');
+  return { owner: key.slice(0, sep), name: key.slice(sep + 1) };
+}
+
+function lastSegment(name: string): string {
+  const sep = name.lastIndexOf('::');
+  return sep < 0 ? name : name.slice(sep + 2);
+}
+
+function compareText(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function functionHasBody(decl: FunctionDecl): boolean {
+  if (decl.hasBody !== undefined) {
+    return decl.hasBody;
+  }
+  const modifiers = decl.modifiers;
+  return !(modifiers?.extern || modifiers?.prototype || modifiers?.pureVirtual);
+}
+
+function sameRange(a: Range, b: Range): boolean {
+  return (
+    a.start.line === b.start.line &&
+    a.start.character === b.start.character &&
+    a.end.line === b.end.line &&
+    a.end.character === b.end.character
+  );
+}
+
+function compareMethodSites(a: MethodSite, b: MethodSite): number {
+  if (a.hasBody !== b.hasBody) {
+    return a.hasBody ? 1 : -1;
+  }
+  return (
+    compareText(a.file, b.file) ||
+    a.nameRange.start.line - b.nameRange.start.line ||
+    a.nameRange.start.character - b.nameRange.start.character ||
+    a.nameRange.end.line - b.nameRange.end.line ||
+    a.nameRange.end.character - b.nameRange.end.character
+  );
+}
+
+function makeMethodSite(
+  file: string,
+  module: ModuleDef,
+  decl: FunctionDecl,
+  nameRange: Range,
+  hasBody: boolean,
+): MethodSite {
+  return { file, module, decl, nameRange, range: decl.range, hasBody, symbolId: symbolIdOf(module, decl) };
 }
 
 export function dirname(p: string): string {

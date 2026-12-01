@@ -135,10 +135,12 @@ export function traceAt(
   }
   if (hit.resolution.ok && hit.resolution.decl.kind === 'function') {
     const decl = hit.resolution.decl;
-    let owner = index.moduleAtLine(decl.file, decl.nameRange.start.line);
+    const target = decl.definitionRange ?? decl.nameRange;
+    const targetFile = decl.siteFile ?? decl.file;
+    let owner = index.moduleAtLine(targetFile, target.start.line);
     if (!owner) {
       for (const m of index.allModules()) {
-        if (m.file === decl.file && m.funcs.some((f) => samePos(f.nameRange, decl.nameRange))) {
+        if (m.file === targetFile && m.funcs.some((f) => samePos(f.nameRange, target))) {
           owner = m;
           break;
         }
@@ -146,13 +148,13 @@ export function traceAt(
     }
     if (!owner) {
       for (const m of index.allModules()) {
-        if (m.funcs.some((f) => samePos(f.nameRange, decl.nameRange))) {
+        if (m.funcs.some((f) => samePos(f.nameRange, target))) {
           owner = m;
           break;
         }
       }
     }
-    const fn = owner?.funcs.find((f) => samePos(f.nameRange, decl.nameRange));
+    const fn = owner?.funcs.find((f) => samePos(f.nameRange, target));
     if (owner && fn) {
       return functionDefinitionTrace(index, owner, fn, direction);
     }
@@ -243,8 +245,8 @@ function functionCallTrace(
     const callee = resolveCall(index, mod, site);
     if (callee) {
       add(targets, {
-        file: callee.mod.file,
-        range: callee.fn.nameRange,
+        file: callee.siteFile ?? callee.mod.file,
+        range: callee.site ?? callee.fn.nameRange,
         kind: 'callee-definition',
         label: callee.fn.name,
         detail: `${callee.fn.kind} · ${callee.mod.name}`,

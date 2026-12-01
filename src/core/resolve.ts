@@ -15,12 +15,15 @@ import type {
   PortDecl,
   Range,
   RefSite,
+  SymbolId,
   VarDecl,
 } from './ast';
 import { tokenize, type Token } from './lexer';
 import { generateKey, scopeIndexOf } from './scopeIndex';
 import { bracketText, memberAccessFollows } from './parser';
 import type { PortDir } from './ast';
+import { resolveSubroutine, superModule } from './subroutine';
+import type { FunctionRef } from './subroutine';
 
 export type DeclKind =
   | 'module'
@@ -52,6 +55,12 @@ export interface ResolvedDecl {
   viaInstance?: string;
   /** Hierarchy path of the declaring scope, when known. */
   path?: string;
+  /** Where a jump lands: the body when it is written apart from the declaration. */
+  definitionRange?: Range;
+  /** File holding `definitionRange`, when it differs from `file`. */
+  siteFile?: string;
+  /** Stable identity shared by a declaration and its out-of-class body. */
+  symbolId?: SymbolId;
 }
 
 export type Resolution =
@@ -73,6 +82,8 @@ export interface WordAtPosition {
   nameRange: Range;
   /** Range of the whole dotted chain. */
   fullRange: Range;
+  /** Separators between the chain parts, in order (`pkg::f` keeps `::`). */
+  separators?: ('.' | '::')[];
   /** Bit/array select text that follows the final element, e.g. `[7:0]`. */
   select: string;
   /** True when the word is written as a `` `NAME `` macro reference. */
@@ -125,6 +136,7 @@ export function wordAtToken(toks: Token[], idx: number): WordAtPosition | undefi
         }
       : chain.focus ?? ident.range,
     fullRange: { start: chain.toks[0].range.start, end: last.range.end },
+    separators: chain.seps,
     select: chain.select,
     isMacro: ident.kind === 'macroRef',
   };
@@ -143,7 +155,7 @@ export function wordAtPosition(source: string, line: number, character: number):
 }
 
 /** Extend a token index left and right over `.name` and `[...]`. */
-function expandChain(toks: Token[], idx: number): { toks: Token[]; parts: string[]; focus?: Range; select: string } {
+function expandChain(toks: Token[], idx: number): { toks: Token[]; parts: string[]; seps: ('.' | '::')[]; focus?: Range; select: string } {
   let start = idx;
   let end = idx;
   let select = '';
@@ -236,9 +248,11 @@ function expandChain(toks: Token[], idx: number): { toks: Token[]; parts: string
   // Only keep the dotted components; skips were already walked past.
   const parts: string[] = [];
   const kept: Token[] = [];
+  const seps: ('.' | '::')[] = [];
   for (let k = start; k <= end; k++) {
     const t = toks[k];
-    if (t.text === '.') {
+    if (t.text === '.' || t.text === '::') {
+      seps.push(t.text);
       continue;
     }
     if (t.text === '#' && toks[k + 1]?.text === '(') {
@@ -274,7 +288,7 @@ function expandChain(toks: Token[], idx: number): { toks: Token[]; parts: string
       kept.push(t);
     }
   }
-  return { toks: kept, parts, select };
+  return { toks: kept, parts, seps, select };
 }
 
 function findClose(toks: Token[], open: number): number {
@@ -384,10 +398,7 @@ export function resolvePath(
   // `this.` names the current class; `super.` names its superclass when the
   // parent is in the index, and falls back to the current class when it is not.
   if (path.length > 1 && (path[0] === 'this' || path[0] === 'super')) {
-    const scope =
-      path[0] === 'super' && mod.superClass
-        ? index.resolveModule(mod.superClass, mod.file) ?? mod
-        : mod;
+    const scope = path[0] === 'super' ? superModule(index, mod) ?? mod : mod;
     return descend(index, scope, path.slice(1), opts.path ? [opts.path] : [], 0);
   }
   const maxDepth = opts.maxDepth ?? MAX_DESCENT;
@@ -470,66 +481,16 @@ function descend(
     return descend(index, mod, path.slice(1), scopePath, depth + 1, [...genPath, head]);
   }
 
-  // 5. A whole dotted remainder, e.g. `g_par[0].u_par.sig` in one step.
+  // 5. A receiver-qualified subroutine, e.g. `obj.method` or `obj.inner.method`.
+  //    The shared lookup follows the declared type of each receiver segment; a
+  //    name that is not a subroutine falls through to the dotted lookup below.
   const dotted = path.join('.');
-  // Try to resolve as method in current module/class/interface/package
-  if (path.length === 2) {
-    const head2 = path[0];
-    const name2 = path[1];
-    // try class var
-    const ix2 = scopeIndexOf(mod);
-    const vdecl = mod.decls?.find((d: any) => d.name === head2) || ix2.decls?.get?.(head2);
-    if (vdecl && vdecl.dataType) {
-      const tname = vdecl.dataType.t === 'user' ? vdecl.dataType.name : undefined;
-      if (tname) {
-        const cls = index.resolveModule(tname, mod.file);
-        if (cls && (cls.kind === 'class' || cls.kind === 'interface')) {
-          const f = (index as any).findDecl ? (index as any).findDecl(cls, name2) : undefined;
-          if (f && f.kind === 'function') {
-            return declResolution(name2, f, scopePath);
-          }
-          // also search directly
-          const mf = cls.funcs?.find((x: any) => x.name === name2);
-          if (mf) {
-            return {
-              ok: true,
-              decl: {
-                kind: 'function',
-                name: mf.name,
-                file: cls.file,
-                range: mf.range,
-                nameRange: mf.nameRange,
-                moduleName: cls.name,
-                path: scopePath.join('.'),
-              },
-            };
-          }
-        }
-      }
-    }
-    // try package/class/instance
-    const maybe = index.resolveModule(head2, mod.file) || (index as any).resolveInterface?.(head2);
-    if (maybe && (maybe.kind === 'package' || maybe.kind === 'class' || maybe.kind === 'interface')) {
-      const f = maybe.funcs?.find((x: any) => x.name === name2);
-      if (f) {
-        return {
-          ok: true,
-          decl: {
-            kind: 'function',
-            name: f.name,
-            file: maybe.file,
-            range: f.range,
-            nameRange: f.nameRange,
-            moduleName: maybe.name,
-            path: scopePath.join('.'),
-          },
-        };
-      }
-    }
-    const fn = resolveInScope(index, mod, name2, scopePath);
-    if (fn.ok && fn.decl.kind === 'function') {
-      return fn;
-    }
+  const ref = resolveSubroutine(index, mod, {
+    name: path[path.length - 1],
+    receiverPath: path.slice(0, -1),
+  });
+  if (ref) {
+    return functionResolution(ref, path[path.length - 1], scopePath);
   }
   return resolveInScope(index, mod, dotted, scopePath);
 }
@@ -595,6 +556,12 @@ export function resolveInScope(
 
   // Declaration tables take precedence over a same-named module elsewhere.
   const decl = index.findDecl(mod, name);
+  if (!decl || decl.kind === 'function') {
+    const ref = resolveSubroutine(index, mod, { name });
+    if (ref) {
+      return functionResolution(ref, name, scopePath);
+    }
+  }
   if (decl) {
     return declResolution(name, decl, scopePath);
   }
@@ -632,6 +599,25 @@ export function resolveInScope(
   }
 
   return { ok: false, reason: `"${name}" not found in ${mod.name}` };
+}
+
+function functionResolution(ref: FunctionRef, name: string, scopePath: string[]): Resolution {
+  const fn = ref.fn;
+  return {
+    ok: true,
+    decl: {
+      kind: 'function',
+      name,
+      file: ref.mod.file,
+      range: fn.range,
+      nameRange: fn.nameRange,
+      moduleName: ref.mod.name,
+      definitionRange: ref.site,
+      siteFile: ref.siteFile,
+      symbolId: ref.symbolId,
+      path: scopePath.join('.'),
+    },
+  };
 }
 
 function declResolution(
@@ -777,6 +763,38 @@ export function resolveRef(
   return resolvePath(index, mod, parts, opts);
 }
 
+/** Resolve a cursor word, preferring a typed subroutine over a same-named signal. */
+export function resolveWord(
+  index: HdlIndex,
+  mod: ModuleDef | undefined,
+  word: WordAtPosition,
+): Resolution {
+  if (!mod) {
+    return { ok: false, reason: 'no module scope' };
+  }
+  const parts = word.fullPath.split('.');
+  if (parts.length > 1) {
+    const leaf = parts[parts.length - 1];
+    const separators = word.separators ?? [];
+    const before = separators.slice(0, parts.length - 1);
+    const complete = before.length === parts.length - 1;
+    const allColons = complete && before.every((s) => s === '::');
+    const allDots = complete && before.every((s) => s === '.');
+    if (allColons || allDots) {
+      const ref = resolveSubroutine(index, mod, {
+        name: leaf,
+        qualifier: allColons ? parts.slice(0, -1) : undefined,
+        receiverPath: allDots ? parts.slice(0, -1) : undefined,
+        fullPath: word.fullPath,
+      });
+      if (ref) {
+        return functionResolution(ref, leaf, []);
+      }
+    }
+  }
+  return resolvePath(index, mod, parts);
+}
+
 /**
  * Given a cursor position, resolve the identifier under it. This is the entry
  * point used by the definition / hover / rename providers.
@@ -793,12 +811,11 @@ export function resolveAt(
     return undefined;
   }
   const mod = index.moduleAtLine(file, line);
-  const parts = word.fullPath.split('.');
   // A `NAME reference names a macro, not a scope symbol; only fall back to the
   // ordinary walk when no `define declares it (a macro used as a module name,
   // for instance).
   const macro = word.isMacro ? resolveMacro(index, word.name, file) : undefined;
-  const resolution = macro && macro.ok ? macro : resolvePath(index, mod, parts);
+  const resolution = macro && macro.ok ? macro : resolveWord(index, mod, word);
   return { word, mod, resolution };
 }
 

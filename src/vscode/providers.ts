@@ -16,11 +16,14 @@ import {
 import type { RefScope, ResolvedDecl, Resolution } from '../core/resolve';
 import type { JumpEntry } from '../core/jump';
 import { identifierProblem } from '../core/naming';
-import type { ModuleDef, PortDecl, VarDecl, ParamDecl, InstanceSite, AssignSite } from '../core/ast';
+import type { FunctionDecl, ModuleDef, PortDecl, VarDecl, ParamDecl, InstanceSite, AssignSite, RefSite } from '../core/ast';
 import { typeWidth, rangeWidth } from '../core/fold';
 import { basename } from '../core/index';
+import type { HdlIndex } from '../core/index';
 import { parseSource } from '../core/parser';
 import { tokenize } from '../core/lexer';
+import { findFunctionDecl, methodModifierLabels, sameHdlRange } from './callHierarchy';
+import { resolveSubroutine, splitScopePath, symbolIdOf } from '../core/subroutine';
 
 export function pos(line: number, character: number): vscode.Position {
   return new vscode.Position(line, character);
@@ -57,6 +60,34 @@ function renameRefusal(resolution: Resolution): string {
     return 'HDL: a `define macro is expanded by the preprocessor; renaming it here would miss every `NAME use.';
   }
   return 'HDL: this name is imported from another file, so renaming it here would leave the import behind.';
+}
+
+function functionTargetId(index: HdlIndex, resolution: Resolution): string | undefined {
+  if (!resolution.ok || resolution.decl.kind !== 'function') {
+    return undefined;
+  }
+  if (resolution.decl.symbolId) {
+    return resolution.decl.symbolId;
+  }
+  const found = findFunctionDecl(index, resolution.decl.file, resolution.decl.nameRange);
+  return found ? symbolIdOf(found.mod, found.fn) : undefined;
+}
+
+function refQuery(ref: RefSite): {
+  name: string;
+  fullPath: string;
+  qualifier?: string[];
+  receiverPath?: string[];
+} {
+  const fullPath = ref.fullPath || ref.name;
+  const leaf = fullPath.split(/[.:]+/).filter(Boolean).pop() ?? ref.name;
+  if (fullPath.includes('::')) {
+    return { name: leaf, fullPath, qualifier: splitScopePath(fullPath).slice(0, -1) };
+  }
+  if (fullPath.includes('.')) {
+    return { name: leaf, fullPath, receiverPath: fullPath.split('.').slice(0, -1) };
+  }
+  return { name: leaf, fullPath };
 }
 
 // ---------------------------------------------------------------------------
@@ -104,7 +135,7 @@ export class HdlDefinitionProvider implements vscode.DefinitionProvider {
       const def = this.svc.index.resolveModule(d.moduleName ?? d.name, d.file);
       return def ? locationOf(def.file, def.nameRange) : undefined;
     }
-    return locationOf(d.file, d.nameRange);
+    return locationOf(d.siteFile ?? d.file, d.definitionRange ?? d.nameRange);
   }
 
   private findIncludeTarget(document: vscode.TextDocument, position: vscode.Position): string | undefined {
@@ -291,7 +322,10 @@ export class HdlHoverProvider implements vscode.HoverProvider {
             parts.push('`localparam`');
           }
         } else if (decl.kind === 'function') {
-          parts.push(`\`${decl.decl.kind}\``);
+          const exact = findFunctionDecl(index, d.file, d.nameRange);
+          const fn = exact?.fn ?? decl.decl;
+          const owner = fn.ownerClass ?? (exact?.mod ?? decl.owner).name;
+          parts.push(...functionHoverParts(index, fn, owner, (exact?.mod ?? decl.owner).file));
         }
       }
     }
@@ -357,10 +391,16 @@ export class HdlReferenceProvider implements vscode.ReferenceProvider {
     }
     // The leaf name of a hierarchical reference is what users search for.
     const name = hit.word.name;
-    return this.find(name, hit.resolution, refScopeAt(hit.mod, hit.resolution));
+    const targetId = functionTargetId(this.svc.index, hit.resolution);
+    return this.find(name, hit.resolution, refScopeAt(hit.mod, hit.resolution), targetId);
   }
 
-  private find(name: string, resolution: Resolution, scope?: RefScope): vscode.Location[] {
+  private find(
+    name: string,
+    resolution: Resolution,
+    scope?: RefScope,
+    targetId?: string,
+  ): vscode.Location[] {
     const out: vscode.Location[] = [];
     const index = this.svc.index;
     if (resolution.ok && resolution.decl.kind === 'module') {
@@ -378,9 +418,16 @@ export class HdlReferenceProvider implements vscode.ReferenceProvider {
     // signal: `data` in one module has nothing to do with `data` in another. The
     // scope the cursor was in decides how much of that is in the same scope.
     for (const { mod, ref } of referencesInScope(index, name, scope)) {
+      if (targetId) {
+        const refHit = resolveSubroutine(index, mod, refQuery(ref));
+        const refId = refHit ? (refHit.symbolId ?? symbolIdOf(refHit.mod, refHit.fn)) : undefined;
+        if (refId !== targetId) {
+          continue;
+        }
+      }
       out.push(locationOf(mod.file, ref.range));
     }
-    if (resolution.ok && (!scope || resolution.decl.file === scope.file)) {
+    if (resolution.ok && (!scope || scope.workspaceWide || resolution.decl.file === scope.file)) {
       out.push(locationOf(resolution.decl.file, resolution.decl.nameRange));
     }
     return dedupe(out);
@@ -651,6 +698,49 @@ function paramDetail(p: ParamDecl): string {
 
 function varDetail(d: VarDecl): string {
   return `${d.kind} ${typeText(d.dataType.t)}`;
+}
+
+function functionHoverParts(
+  index: HdlIndex,
+  fn: FunctionDecl,
+  owner: string,
+  file: string,
+): string[] {
+  const record = index.findMethod(owner, fn.name, file);
+  if (record) {
+    return hoverParts(
+      {
+        ...fn,
+        methodKind: fn.methodKind ?? record.kind,
+        ownerClass: fn.ownerClass ?? record.owner,
+        modifiers: fn.modifiers ?? record.modifiers,
+        hasBody: fn.hasBody ?? record.definition.hasBody,
+        declRange: fn.declRange ?? record.declaration.nameRange,
+        defRange: fn.defRange ?? record.definition.nameRange,
+      },
+      owner,
+    );
+  }
+  return hoverParts(fn, owner);
+}
+
+function hoverParts(fn: FunctionDecl, owner: string): string[] {
+  const parts: string[] = [`\`${fn.methodKind ?? fn.kind}\``, `\`${owner}\``];
+  if (fn.ownerClass && fn.ownerClass !== owner) {
+    parts.push(`class \`${fn.ownerClass}\``);
+  }
+  const modifiers = methodModifierLabels(fn.modifiers);
+  if (modifiers.length > 0) {
+    parts.push(modifiers.join(' '));
+  }
+  if (fn.hasBody === false) {
+    parts.push('prototype');
+  } else if (fn.declRange && fn.defRange && !sameHdlRange(fn.declRange, fn.defRange)) {
+    parts.push(`decl ${fn.declRange.start.line + 1}`, `body ${fn.defRange.start.line + 1}`);
+  } else if (fn.defRange && (fn.ownerClass !== undefined || fn.declRange !== undefined)) {
+    parts.push(`body ${fn.defRange.start.line + 1}`);
+  }
+  return parts;
 }
 
 function instDetail(i: InstanceSite): string {

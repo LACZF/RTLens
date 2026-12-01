@@ -13,6 +13,7 @@ import { tokenize, type Token, type Range, type Pos, GATE_KEYWORDS, KEYWORDS } f
 import type {
   AssignSite,
   CallSite,
+  ClassMeta,
   ConstExpr,
   DataType,
   DefParam,
@@ -29,12 +30,22 @@ import type {
   PortDecl,
   PortDir,
   RefSite,
+  SymbolId,
   ValueRange,
   VarDecl,
   VarKind,
   MacroDef,
 } from './ast';
 import { MapScope, exprFromTokens, normalizeExpr, typeWidth, evalTokenExpr } from './fold';
+import {
+  buildMethodMeta,
+  callResolveHint,
+  classMetaFromHeader,
+  classifyCall,
+  mergeMethodModifiers,
+  methodModifiersBefore,
+} from './parserMetadata';
+import type { CallShape } from './parserMetadata';
 
 const SCOPE_OPENER_KEYWORD: Record<string, ModuleKind> = {
   module: 'module',
@@ -713,6 +724,13 @@ export class Parser {
             };
             const ctx: ParseContext = { file: this.file, scope: new MapScope(), inProcedural: false };
             this.parseFunction(c, dummy, ctx, false);
+            // A qualified body can be the only thing this file holds for the
+            // method - `function void C::f()` with the class declared in another
+            // file. Keep the synthetic scope so the index can reconcile it with
+            // the declaration; without this the body disappears from navigation.
+            if (dummy.funcs.length > 0) {
+              this.modules.push(dummy);
+            }
             continue;
           }
         }
@@ -951,7 +969,16 @@ export class Parser {
 
   private parseModule(c: Cursor): ModuleDef | undefined {
     const openerTok = c.next()!;
-    const kind = SCOPE_OPENER_KEYWORD[openerTok.text];
+    const openerIndex = c.pos - 1;
+    let kind = SCOPE_OPENER_KEYWORD[openerTok.text];
+    // `interface class C` opens a class whose members are interface methods, not
+    // an interface scope. Without this the opener stayed `interface` and the
+    // class body was scanned for a closing `endinterface` that never comes.
+    const interfaceClass = openerTok.text === 'interface' && c.at('class');
+    if (interfaceClass) {
+      c.pos++;
+      kind = 'class';
+    }
 
     // Skip modifiers: virtual / automatic / static class qualifiers.
     let nameTok = c.cur();
@@ -983,23 +1010,10 @@ export class Parser {
       c.pos++;
     }
     headerEnd = c.pos;
-    let superClass: string | undefined;
+    let classMeta: ClassMeta | undefined;
     if (kind === 'class') {
-      for (let k = headerStart; k < headerEnd; k++) {
-        if (this.toks[k].text !== 'extends') {
-          continue;
-        }
-        for (let j = k + 1; j < headerEnd; j++) {
-          const n = this.toks[j];
-          if (n.text === '#' || n.text === '(' || n.text === ')' || n.text === ',') {
-            break;
-          }
-          if (n.kind === 'ident') {
-            superClass = n.text;
-          }
-        }
-        break;
-      }
+      const isVirtual = methodModifiersBefore(this.toks, openerIndex).virtual === true;
+      classMeta = classMetaFromHeader(this.toks, headerStart, headerEnd, isVirtual, interfaceClass);
     }
     if (c.at(';')) {
       c.pos++;
@@ -1015,6 +1029,12 @@ export class Parser {
       const t = this.toks[k];
       if (t.kind === 'keyword') {
         if (BLOCK_OPENERS.has(t.text)) {
+          if (t.text === 'function' || t.text === 'task') {
+            const methodModifiers = methodModifiersBefore(this.toks, k);
+            if (methodModifiers.extern === true || methodModifiers.pureVirtual === true) {
+              continue;
+            }
+          }
           blockDepth++;
         } else if (BLOCK_CLOSERS.has(t.text)) {
           blockDepth--;
@@ -1058,8 +1078,11 @@ export class Parser {
       timeMs: 0,
       startLine: openerTok.range.start.line + 1,
     };
-    if (superClass) {
-      mod.superClass = superClass;
+    if (classMeta) {
+      mod.classMeta = classMeta;
+      if (classMeta.extendsName) {
+        mod.superClass = classMeta.extendsName;
+      }
     }
 
     const headerSlices = this.splitHeader(headerStart, headerEnd);
@@ -3324,6 +3347,10 @@ export class Parser {
    */
   private parseFunction(c: Cursor, mod: ModuleDef, ctx: ParseContext, isPackage: boolean): boolean {
     const toks = this.toks;
+    const openerIndex = c.pos;
+    const modifiers = methodModifiersBefore(toks, openerIndex);
+    const isPrototype =
+      modifiers.extern === true || modifiers.pureVirtual === true || modifiers.prototype === true;
     const kind = c.cur()!.text === 'task' ? 'task' : 'function';
     const close = matchBlock(toks, c.pos, c.end);
     const slice: Slice = { from: c.pos + 1, to: close > c.pos ? close : c.end };
@@ -3334,6 +3361,8 @@ export class Parser {
       stmtEnd--;
     }
     const hdrEnd = Math.min(Math.max(stmtEnd, slice.from + 1), slice.to);
+    const bodyEnd = isPrototype ? hdrEnd : close;
+    const hasBody = !isPrototype && close > hdrEnd && close < c.end;
 
     // The argument list, when present, is the trailing `( ... )` of the header.
     let argOpen = -1;
@@ -3358,11 +3387,13 @@ export class Parser {
       return true;
     }
     const nameTok = toks[nameIdx];
-    // Detect qualification Class::method
+    const qualifierTok =
+      nameIdx >= 2 && toks[nameIdx - 1]?.text === '::' ? toks[nameIdx - 2] : undefined;
+    const qualifiedClass = qualifierTok?.kind === 'ident' ? qualifierTok.text : undefined;
+    const ownerClass = qualifiedClass ?? (mod.kind === 'class' ? mod.name : undefined);
     let targetMod = mod;
-    if (toks[nameIdx - 1]?.text === '::' && toks[nameIdx - 2]?.kind === 'ident') {
-      const className = toks[nameIdx - 2].text;
-      const found = this.modules.find((m) => m.name === className && m.file === this.file);
+    if (qualifiedClass !== undefined) {
+      const found = this.modules.find((m) => m.name === qualifiedClass && m.file === this.file);
       if (found) {
         targetMod = found;
       }
@@ -3395,9 +3426,23 @@ export class Parser {
       kind,
       returnType,
       args,
-      range: rangeOf(toks, c.pos, close > 0 ? close : c.end),
+      range: rangeOf(toks, c.pos, bodyEnd > 0 ? bodyEnd : c.end),
       nameRange: nameTok.range,
     };
+    const declNameRange =
+      isPrototype || qualifiedClass === undefined ? nameTok.range : undefined;
+    const defNameRange =
+      !isPrototype && hasBody && qualifiedClass !== undefined ? nameTok.range : undefined;
+    const meta = buildMethodMeta({
+      file: this.file,
+      kind,
+      name: f.name,
+      ownerClass,
+      modifiers,
+      declNameRange,
+      defNameRange,
+      hasBody,
+    });
     // If method already declared in class, merge into existing declaration
     const existing = targetMod.funcs.find((x) => x.name === f.name && x.kind === f.kind);
     const func = existing ?? f;
@@ -3406,7 +3451,16 @@ export class Parser {
       if (existing.args.length === 0 && f.args.length > 0) existing.args = f.args;
       existing.range = f.range;
       existing.nameRange = f.nameRange;
+      existing.methodKind = meta.methodKind;
+      const mergedModifiers = mergeMethodModifiers(existing.modifiers, modifiers);
+      if (Object.keys(mergedModifiers).length > 0) existing.modifiers = mergedModifiers;
+      if (meta.ownerClass && !existing.ownerClass) existing.ownerClass = meta.ownerClass;
+      if (meta.declRange && !existing.declRange) existing.declRange = meta.declRange;
+      if (meta.defRange) existing.defRange = meta.defRange;
+      existing.hasBody = existing.hasBody === true || meta.hasBody === true;
+      if (meta.symbolId && !existing.symbolId) existing.symbolId = meta.symbolId;
     } else {
+      Object.assign(func, meta);
       targetMod.funcs.push(func);
     }
     targetMod.refs.push({
@@ -3420,10 +3474,16 @@ export class Parser {
     });
 
     // Body: non-ANSI argument declarations, locals and the return expression.
-    if (close > hdrEnd) {
+    if (hasBody && close > hdrEnd) {
       this.scanFunctionBody(new Cursor(toks, hdrEnd + 1, close), targetMod, func, localCtx, isPackage);
+      // A qualified body written outside its class is not inside the class's
+      // source range, so the enclosing module's collectCalls pass never sees
+      // it. Collect it here against the class it was merged into.
+      if (qualifiedClass !== undefined && mod.name === '__rtlens_file__') {
+        this.collectCalls(targetMod, hdrEnd + 1, close);
+      }
     }
-    c.pos = Math.min(close + 1, c.end);
+    c.pos = Math.min(bodyEnd + 1, c.end);
     return true;
   }
 
@@ -3554,7 +3614,6 @@ export class Parser {
   private collectCalls(mod: ModuleDef, from: number, to: number): void {
     const toks = this.toks;
     const declRanges = new Set(mod.funcs.map((f) => rangeKey(f.nameRange)));
-    const tasks = new Set(mod.funcs.filter((f) => f.kind === 'task').map((f) => f.name));
     const seen = new Set<string>();
     if (!mod.calls) mod.calls = [];
     for (const c of mod.calls) {
@@ -3571,14 +3630,6 @@ export class Parser {
       if (qualified && qualified.fullPath.includes('::')) {
         nameIdx = qualified.nameIdx;
         fullPath = qualified.fullPath;
-      } else if (
-        i - 2 >= from &&
-        toks[i - 1]?.text === '.' &&
-        (toks[i - 2]?.kind === 'ident' ||
-          (toks[i - 2]?.kind === 'keyword' &&
-            (toks[i - 2].text === 'this' || toks[i - 2].text === 'super')))
-      ) {
-        fullPath = `${toks[i - 2].text}.${t.text}`;
       }
       const nameTok = toks[nameIdx];
       if (declRanges.has(rangeKey(nameTok.range))) {
@@ -3592,9 +3643,6 @@ export class Parser {
       if (this.isCallHeader(toks, i, from) || !this.callPositionAllowed(toks, i, from, bare)) {
         continue;
       }
-      if (bare && !tasks.has(nameTok.text)) {
-        continue;
-      }
       let close = nameIdx;
       let argCount = 0;
       if (!bare) {
@@ -3605,15 +3653,28 @@ export class Parser {
         argCount = splitTopLevel(toks, nameIdx + 2, close).length;
       }
       const owner = this.enclosingFunction(mod.funcs, nameTok.range.start);
+      const shape = classifyCall(toks, nameIdx, from, nameTok.text, fullPath);
       const site: CallSite = {
         name: nameTok.text,
-        fullPath,
+        fullPath: shape.fullPath,
         range: nameTok.range,
         callRange: rangeOf(toks, i, close + 1),
         owner: owner?.name,
         ownerRange: owner?.range,
         argCount,
+        callKind: shape.callKind,
       };
+      if (shape.receiverPath) {
+        site.receiverPath = shape.receiverPath;
+      }
+      const target = this.localCallSymbol(mod, owner, shape);
+      if (target) {
+        site.targetSymbolId = target;
+      }
+      const hint = callResolveHint(shape, bare);
+      if (hint) {
+        site.resolveHint = hint;
+      }
       const key = `${site.callRange.start.line},${site.callRange.start.character},${site.name}`;
       if (seen.has(key)) {
         if (nameIdx !== i) i = nameIdx;
@@ -3628,6 +3689,34 @@ export class Parser {
         i = nameIdx;
       }
     }
+  }
+
+  /**
+   * Resolve a call the parser can match without the workspace index: a plain
+   * name in this scope, `this.method`, or a `pkg::name` whose package is in the
+   * same file. Receivers whose type lives elsewhere are left to the index.
+   */
+  private localCallSymbol(
+    mod: ModuleDef,
+    owner: FunctionDecl | undefined,
+    shape: CallShape,
+  ): SymbolId | undefined {
+    const name = shape.name;
+    if (shape.callKind === 'pkg') {
+      const scopeName = shape.qualifier[shape.qualifier.length - 1];
+      const scope = this.modules.find((m) => m.name === scopeName);
+      return scope?.funcs.find((f) => f.name === name)?.symbolId;
+    }
+    if (shape.callKind === 'this' || shape.callKind === 'ctor') {
+      const ownerClass = owner?.ownerClass ?? (mod.kind === 'class' ? mod.name : undefined);
+      return mod.funcs.find(
+        (f) => f.name === name && (ownerClass === undefined || f.ownerClass === ownerClass),
+      )?.symbolId;
+    }
+    if (shape.callKind === 'plain') {
+      return mod.funcs.find((f) => f.name === name)?.symbolId;
+    }
+    return undefined;
   }
 
   private isCallHeader(toks: Token[], start: number, lower: number): boolean {
@@ -3664,6 +3753,9 @@ export class Parser {
       // Allow calls after 'this' and 'super'
       if (prev.text === 'this' || prev.text === 'super') {
         return true;
+      }
+      if (bare && prev.text === 'return') {
+        return false;
       }
       return CALL_PREFIX_KEYWORDS.has(prev.text);
     }
