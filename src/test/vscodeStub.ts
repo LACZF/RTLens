@@ -27,9 +27,34 @@ class Range {
       void b;
     }
   }
+  get isEmpty(): boolean {
+    return this.start.line === this.end.line && this.start.character === this.end.character;
+  }
 }
 
-class Selection extends Range {}
+class Selection extends Range {
+  readonly anchor: Position;
+  readonly active: Position;
+  constructor(a: number | Position, b: number | Position, c?: number, d?: number) {
+    if (typeof a === 'number') {
+      super(a, b as number, c, d);
+      this.anchor = this.start;
+      this.active = this.end;
+    } else {
+      super(a, 0);
+      const other = b as Position;
+      this.anchor = a;
+      this.active = other;
+      if (a.line < other.line || (a.line === other.line && a.character <= other.character)) {
+        this.start = a;
+        this.end = other;
+      } else {
+        this.start = other;
+        this.end = a;
+      }
+    }
+  }
+}
 
 class Location {
   constructor(public uri: Uri, public range: Range) {}
@@ -170,6 +195,33 @@ class RelativePattern {
   constructor(public base: unknown, public pattern: string) {}
 }
 
+class SnippetString {
+  value = '';
+  constructor(value?: string) {
+    if (value) this.value = value;
+  }
+  appendText(text: string) {
+    this.value += text;
+    return this;
+  }
+  appendTabstop(_n: number) {
+    this.value += '$0';
+    return this;
+  }
+}
+
+class CompletionItem {
+  detail?: string;
+  filterText?: string;
+  sortText?: string;
+  insertText?: string | SnippetString;
+  range?: Range;
+  constructor(
+    public label: string,
+    public kind?: number,
+  ) {}
+}
+
 const noop = { dispose: () => undefined };
 
 /** A document as the providers see it - `getText` reads the current text. */
@@ -227,6 +279,13 @@ const api: Record<string, any> = {
   ThemeColor,
   RelativePattern,
   Disposable,
+  SnippetString,
+  CompletionItem,
+  CompletionItemKind: {
+    Text: 0, Method: 1, Function: 2, Constructor: 3, Field: 4, Variable: 5, Class: 6, Interface: 7,
+    Module: 8, Property: 9, Unit: 10, Value: 11, Enum: 12, Keyword: 13, Snippet: 14, Color: 15,
+    File: 16, Reference: 17, Folder: 18,
+  },
   SymbolKind: {
     File: 0, Module: 1, Namespace: 2, Package: 3, Class: 4, Method: 5, Property: 6, Field: 7,
     Constructor: 8, Enum: 9, Interface: 10, Function: 11, Variable: 12, Constant: 13, String: 14,
@@ -400,7 +459,7 @@ const api: Record<string, any> = {
       closeListeners.push(f);
       return noop;
     },
-    onDidChangeTextDocument: (f: any) => { (api as any).__docListeners=f; return noop; },
+    onDidChangeTextDocument: (f: any) => { (api.__docListeners ??= []).push(f); return noop; },
     onDidSaveTextDocument: () => noop,
     onDidChangeConfiguration: () => noop,
     onDidChangeWorkspaceFolders: () => noop,
@@ -460,6 +519,10 @@ const api: Record<string, any> = {
     registerDocumentLinkProvider: (_sel: unknown, _p: unknown) => {
       return noop;
     },
+    registerCompletionItemProvider: (_sel: unknown, p: unknown) => {
+      api.__completion = p;
+      return noop;
+    },
   },
   SemanticTokensBuilder: class {
     private tokens: number[] = [];
@@ -480,6 +543,10 @@ const api: Record<string, any> = {
 export function fireOpen(doc: StubDocument): void {
   api.workspace.textDocuments.push(doc);
   for (const f of openListeners) f(doc);
+}
+
+export function fireDocumentChange(event: { document: unknown; contentChanges: unknown[] }): void {
+  for (const f of (api.__docListeners ?? [])) f(event);
 }
 
 /** Announce a closed document. */
