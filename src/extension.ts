@@ -12,6 +12,7 @@ import {
   range,
   selectionAt,
 } from './vscode/providers';
+import { registerBlockCompletions } from './vscode/blockCompletion';
 import { HdlSemanticTokensProvider } from './vscode/semantic';
 import { HdlCallHierarchyProvider } from './vscode/callHierarchy';
 import {
@@ -165,6 +166,7 @@ function activateUnsafe(context: vscode.ExtensionContext): void {
       }),
     ),
   );
+  registerBlockCompletions(context);
 
   // --- editor tracking ---------------------------------------------------
   const syncEditor = (editor: vscode.TextEditor | undefined) => {
