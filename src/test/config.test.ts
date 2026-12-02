@@ -116,3 +116,14 @@ test('config: numeric settings have a floor', () => {
     assert.ok(typeof schema.default === 'number', `${key} has no numeric default`);
   }
 });
+test('config: HDL languages keep word suggestions from outranking the block snippet', () => {
+  const manifest = JSON.parse(read(path.join(ROOT, 'package.json')));
+  const defaults = manifest.contributes.configurationDefaults as Record<string, Record<string, unknown>>;
+  for (const language of ['[verilog]', '[systemverilog]']) {
+    assert.equal(
+      defaults[language]?.['editor.wordBasedSuggestions'],
+      'off',
+      `${language} must not let a word suggestion take the Enter that the block snippet needs`,
+    );
+  }
+});

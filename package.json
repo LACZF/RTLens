@@ -569,6 +569,12 @@
       }
     ],
     "configurationDefaults": {
+      "[verilog]": {
+        "editor.wordBasedSuggestions": "off"
+      },
+      "[systemverilog]": {
+        "editor.wordBasedSuggestions": "off"
+      },
       "editor.tokenColorCustomizations": {
         "textMateRules": [
           {
