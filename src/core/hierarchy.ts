@@ -465,10 +465,16 @@ export class HierarchyBuilder implements HierarchyExpander {
     return scope;
   }
 
-  /** Rebuild the parameter scope in effect at an existing node. */
-  paramScopeFor(node: HierarchyNode): MapScope {
+  /**
+   * Rebuild the parameter scope in effect at an existing node.
+   *
+   * `fromFile` selects the root definition when the workspace has several
+   * modules with the same name; child definitions are then resolved from the
+   * parent definition's directory, matching {@link buildHierarchy}.
+   */
+  paramScopeFor(node: HierarchyNode, fromFile?: string): MapScope {
     const parts = node.path.split('.').filter(Boolean);
-    let def = this.index.resolveModule(parts[0]);
+    let def = this.index.resolveModule(parts[0], fromFile);
     if (!def) {
       return new MapScope();
     }
@@ -483,7 +489,7 @@ export class HierarchyBuilder implements HierarchyExpander {
       if (!inst) {
         return scope;
       }
-      const next = this.index.resolveModule(inst.moduleName);
+      const next = this.index.resolveModule(inst.moduleName, childDef.file);
       if (!next) {
         return scope;
       }
@@ -659,8 +665,8 @@ export function containingDesign(
  * The constant-folding scope in effect at a hierarchy path, i.e. the parameter
  * values visible there after applying `#(...)` overrides and `defparam`.
  */
-export function paramScopeForPath(index: HdlIndex, path: string): MapScope {
-  return new HierarchyBuilder(index, {}).paramScopeFor({ path } as HierarchyNode);
+export function paramScopeForPath(index: HdlIndex, path: string, fromFile?: string): MapScope {
+  return new HierarchyBuilder(index, {}).paramScopeFor({ path } as HierarchyNode, fromFile);
 }
 
 /** Bit width of a port / signal as seen at a hierarchy path. */

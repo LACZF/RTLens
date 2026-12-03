@@ -15,6 +15,7 @@ import { signalUsage } from '../core/nets';
 import { databaseStats, hashText, updateDatabase, type FileInput } from '../core/relations';
 import { buildModuleTopology, buildTopologyTree } from '../core/topology';
 import { renderFrameSvg, renderFramesSvg, topologyFileNames, type FrameInput } from '../core/topologySvg';
+import { collectResourceReportFor, renderResourceCsv } from '../core/resources';
 import { makeLiteManifest } from './build-lite';
 
 const FIXTURES = path.resolve(__dirname, '../../test/fixtures');
@@ -492,7 +493,32 @@ console.log('\n[12] module topology SVG');
   }
 }
 
-console.log('\n[13] lite manifest');
+console.log('\n[13] resource statistics');
+{
+  const report = collectResourceReportFor(index, 'chip_top', path.join(FIXTURES, 'lib', 'chip_top.v'));
+  checkTrue('report for chip_top', !!report);
+  if (report) {
+    check('total registers', report.totals.registers, 11);
+    check('total register bits', report.totals.bits, 45);
+    check('hierarchy rows', report.rows.map((row) => row.path), [
+      'chip_top',
+      'chip_top.u_ctrl',
+      'chip_top.u_dpath',
+      'chip_top.u_dpath.u_adder',
+      'chip_top.u_dpath.u_regfile',
+    ]);
+    checkTrue('every fixture module resolves', report.rows.every((row) => row.status === 'ok'));
+    const regfile = report.rows.find((row) => row.path === 'chip_top.u_dpath.u_regfile');
+    check('register-file elements', regfile?.self.registers, 4);
+    check('register-file bits', regfile?.self.bits, 32);
+    checkTrue(
+      'CSV carries the totals row',
+      renderResourceCsv(report).includes('chip_top,chip_top,'),
+    );
+  }
+}
+
+console.log('\n[14] lite manifest');
 {
   const pkgPath = path.resolve(__dirname, '../../package.json');
   const full = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as LiteCheckManifest;

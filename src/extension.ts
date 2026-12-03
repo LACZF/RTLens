@@ -26,6 +26,7 @@ import { GraphPanel } from './vscode/graphPanel';
 import { runGenerateWrapper } from './vscode/generate';
 import { TopologyPanel } from './vscode/topologyPanel';
 import { generateTopologySvg, showTopology } from './vscode/topology';
+import { exportResourceStats } from './vscode/resources';
 import type { SurferPanel } from './vscode/surferPanel';
 import {
   isLiteExtensionId,
@@ -360,6 +361,7 @@ function activateUnsafe(context: vscode.ExtensionContext): void {
   reg('hdl.connectView.showTopology', () => showTopology(svc, context.extensionUri));
   reg('hdl.connectView.generateTopologySvg', () => generateTopologySvg(svc, 'module'));
   reg('hdl.connectView.generateTopologyTreeSvg', () => generateTopologySvg(svc, 'tree'));
+  reg('hdl.connectView.exportResourceStats', () => exportResourceStats(svc));
 
   reg('hdl.connectView.revealInComposition', async (uri?: vscode.Uri) => {
     const target = uri ?? vscode.window.activeTextEditor?.document.uri;

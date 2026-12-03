@@ -389,6 +389,11 @@
         "category": "HDL"
       },
       {
+        "command": "hdl.connectView.exportResourceStats",
+        "title": "HDL: Export Resource Statistics (CSV)",
+        "category": "HDL"
+      },
+      {
         "command": "hdl.connectView.openSurferWaveform",
         "title": "HDL: Open Waveform in Surfer Waveform Viewer"
       },
@@ -496,6 +501,11 @@
           "command": "hdl.connectView.generateTopologyTreeSvg",
           "when": "editorLangId == verilog || editorLangId == systemverilog",
           "group": "hdl@8"
+        },
+        {
+          "command": "hdl.connectView.exportResourceStats",
+          "when": "editorLangId == verilog || editorLangId == systemverilog",
+          "group": "hdl@10"
         },
         {
           "command": "hdl.connectView.showGraphForSelection",
