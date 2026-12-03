@@ -37,7 +37,7 @@ function report(index: HdlIndex, moduleName: string, fromFile?: string): Resourc
   return result;
 }
 
-test('resources: control counts only clocked state, not its combinational outputs', () => {
+test('resources: control counts clocked state/cycle/busy, not combinational next_state/op outputs', () => {
   const index = indexFixtures();
   const r = report(index, 'control', path.join(FIXTURES, 'control.v'));
   assert.deepEqual(r.root.self, { registers: 3, bits: 6 });
@@ -239,6 +239,57 @@ endmodule
 `);
   const r = report(index, 'top');
   assert.deepEqual(r.root.self, { registers: 2, bits: 2 });
+});
+
+test('resources: blocking temporaries in a clocked block are combinational, not storage', () => {
+  const index = indexSource(`
+module top (input logic clk, input logic a, input logic b, output logic q);
+  logic t, u;
+
+  always_ff @(posedge clk) begin
+    logic v;
+    t = a & b;
+    u = t | a;
+    v = u;
+    q <= v;
+  end
+endmodule
+`);
+  const r = report(index, 'top');
+  assert.deepEqual(r.root.self, { registers: 1, bits: 1 });
+  assert.equal(r.root.selfCombDepth, 3);
+});
+
+test('resources: blocking writes observed outside the block are still state', () => {
+  const index = indexSource(`
+module top (
+  input logic clk,
+  input logic d,
+  output logic q,
+  output logic state_q
+);
+  logic state;
+
+  always_ff @(posedge clk) begin
+    q = d;
+    state = d;
+  end
+
+  assign state_q = state;
+endmodule
+`);
+  const r = report(index, 'top');
+  assert.deepEqual(r.root.self, { registers: 2, bits: 2 });
+});
+
+test('resources: a blocking self-update in a clocked block is state', () => {
+  const index = indexSource(`
+module top (input logic clk, output logic q);
+  always_ff @(posedge clk) q = q + 1;
+endmodule
+`);
+  const r = report(index, 'top');
+  assert.deepEqual(r.root.self, { registers: 1, bits: 1 });
 });
 
 test('resources: continuous assignment to logic is not storage', () => {

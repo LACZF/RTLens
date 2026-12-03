@@ -2,11 +2,13 @@
  * Source-level resource statistics.
  *
  * The report counts what the RTL declares and writes, not what a synthesiser
- * would infer after optimisation: a `reg`/`logic`/integer variable is storage,
- * and so is a net that a procedural block writes (the fixture register file
- * declares its array as `wire`). Generated loops are already unrolled by the
- * parser, so counting the declaration's unpacked dimensions keeps each element
- * once instead of once per generated assignment.
+ * would infer after optimisation: a sequential write is storage only when its
+ * value can outlive the process (nonblocking, output port, read elsewhere, or
+ * self-update); a blocking temporary read later in the same process is
+ * combinational. A net written that way is storage too (the fixture register
+ * file declares its array as `wire`). Generated loops are already unrolled by
+ * the parser, so counting the declaration's unpacked dimensions keeps each
+ * element once instead of once per generated assignment.
  *
  * The report is deliberately pure: it takes the already-built hierarchy and
  * returns rows plus CSV text, with no `vscode` import.
@@ -163,50 +165,97 @@ function isSequentialAssign(a: AssignSite): boolean {
   return a.inAlways && (a.proceduralKind === 'ff' || a.proceduralKind === 'latch');
 }
 
-function isCombinationalAssign(a: AssignSite): boolean {
-  return !a.inAlways || a.proceduralKind === 'comb';
-}
-
 function localRefName(ref: RefSite): string | undefined {
   return ref.system || ref.pathSuffix ? undefined : ref.name;
 }
 
-function isStorageDecl(v: VarDecl, sequentialWrites: ReadonlySet<string>): boolean {
+function posBefore(a: { line: number; character: number }, b: { line: number; character: number }): boolean {
+  return a.line < b.line || (a.line === b.line && a.character < b.character);
+}
+
+function posKey(p: { line: number; character: number }): string {
+  return `${p.line}:${p.character}`;
+}
+
+/**
+ * A blocking write is state when its value can outlive the assignment: the
+ * signal is read in another process, by continuous logic, or before/inside the
+ * same assignment (a self-update). A write only read later in the same process
+ * is an ordinary temporary.
+ */
+function isObservedWrite(name: string, a: AssignSite, reads: readonly RefSite[]): boolean {
+  return reads.some((ref) => {
+    if (ref.name !== name) {
+      return false;
+    }
+    if (ref.procId !== a.procId) {
+      return true;
+    }
+    return posBefore(ref.range.start, a.range.start) || posBefore(ref.range.start, a.range.end);
+  });
+}
+
+function storageNames(def: ModuleDef): Set<string> {
+  const outputPorts = new Set<string>();
+  for (const p of def.ports) {
+    if (p.direction === 'output') {
+      outputPorts.add(p.name);
+      outputPorts.add(p.declName);
+    }
+  }
+  const declStarts = new Set<string>();
+  for (const v of def.decls) {
+    declStarts.add(posKey(v.nameRange.start));
+  }
+  for (const p of def.ports) {
+    declStarts.add(posKey(p.nameRange.start));
+  }
+  const reads = def.refs.filter(
+    (ref) => !ref.isWrite && !ref.isDecl && !declStarts.has(posKey(ref.range.start)),
+  );
+  const storage = new Set<string>();
+  for (const a of def.assigns) {
+    if (!isSequentialAssign(a) || a.local) {
+      continue;
+    }
+    for (const lhs of a.lhs) {
+      if (lhs.pathSuffix) {
+        continue;
+      }
+      if (a.nonblocking === true || outputPorts.has(lhs.name) || isObservedWrite(lhs.name, a, reads)) {
+        storage.add(lhs.name);
+      }
+    }
+  }
+  return storage;
+}
+
+function isStorageDecl(v: VarDecl, storage: ReadonlySet<string>): boolean {
   if (v.local || v.implicit) {
     return false;
   }
   if (v.kind === 'typedef' || v.kind === 'genvar' || v.kind === 'event' || v.kind === 'specparam') {
     return false;
   }
-  return sequentialWrites.has(v.name) && !isNonStorageType(v.dataType);
+  return storage.has(v.name) && !isNonStorageType(v.dataType);
 }
 
-function isRegisterPort(p: PortDecl, sequentialWrites: ReadonlySet<string>): boolean {
+function isRegisterPort(p: PortDecl, storage: ReadonlySet<string>): boolean {
   if (p.direction !== 'output' || p.isInterface || isNonStorageType(p.dataType)) {
     return false;
   }
-  return sequentialWrites.has(p.declName) || sequentialWrites.has(p.name);
+  return storage.has(p.declName) || storage.has(p.name);
 }
 
 /** Storage declared by one module definition, in the parameter scope given. */
 export function moduleResourceCounts(index: HdlIndex, def: ModuleDef, scope?: FoldScope): ResourceCounts {
   const foldScope = scope ?? index.scopeFor(def);
-  const sequentialWrites = new Set<string>();
-  for (const a of def.assigns) {
-    if (!isSequentialAssign(a) || a.local) {
-      continue;
-    }
-    for (const lhs of a.lhs) {
-      if (!lhs.pathSuffix) {
-        sequentialWrites.add(lhs.name);
-      }
-    }
-  }
+  const storage = storageNames(def);
 
   let total = { ...ZERO };
   const counted = new Set<string>();
   for (const v of def.decls) {
-    if (!isStorageDecl(v, sequentialWrites)) {
+    if (!isStorageDecl(v, storage)) {
       continue;
     }
     const c = shape(v.dataType, v.packedDims, v.dims, foldScope);
@@ -214,7 +263,7 @@ export function moduleResourceCounts(index: HdlIndex, def: ModuleDef, scope?: Fo
     counted.add(v.name);
   }
   for (const p of def.ports) {
-    if (!isRegisterPort(p, sequentialWrites)) {
+    if (!isRegisterPort(p, storage)) {
       continue;
     }
     if (counted.has(p.name) || counted.has(p.declName)) {
@@ -231,14 +280,28 @@ export function moduleResourceCounts(index: HdlIndex, def: ModuleDef, scope?: Fo
 /**
  * Longest chain of combinational assignments in one module definition.
  *
- * Registers and latches are boundaries, so clocked assignments do not extend
- * the chain. The result counts assignment stages, not gate delays.
+ * Storage writes are boundaries; a blocking procedural write that is only a
+ * temporary still extends the combinational chain. The result counts
+ * assignment stages, not gate delays.
  */
 export function moduleCombDepth(def: ModuleDef): number {
+  const storage = storageNames(def);
   const drivers = new Map<string, AssignSite[]>();
   for (const a of def.assigns) {
-    if (!isCombinationalAssign(a) || a.local) {
+    if (a.local) {
       continue;
+    }
+    if (a.inAlways && a.proceduralKind !== 'comb') {
+      if (!isSequentialAssign(a) || a.nonblocking !== false) {
+        continue;
+      }
+      const writesStorage = a.lhs.some((lhs) => {
+        const name = localRefName(lhs);
+        return name !== undefined && storage.has(name);
+      });
+      if (writesStorage) {
+        continue;
+      }
     }
     for (const lhs of a.lhs) {
       const name = localRefName(lhs);
