@@ -298,6 +298,8 @@ export interface RefSite {
   context?: 'event' | 'condition' | 'generate';
   /** Inside a function or task body: an automatic variable, not a signal. */
   local?: boolean;
+  /** Procedural block that contains this read, when it is inside one. */
+  procId?: number;
 }
 
 /**
@@ -408,6 +410,10 @@ export interface AssignSite {
   junction?: string;
   isAlias: boolean;
   inAlways: boolean;
+  /** True for `<=`; false for a blocking procedural assignment. */
+  nonblocking?: boolean;
+  /** Procedural block that contains this assignment, when it is inside one. */
+  procId?: number;
   /**
    * Block form for a procedural assignment. Continuous assigns leave it
    * undefined. `always @(posedge ...)` and `always_ff` are `ff`,

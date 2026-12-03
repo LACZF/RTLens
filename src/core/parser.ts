@@ -476,6 +476,8 @@ interface ParseContext {
   inProcedural: boolean;
   /** Block form of the procedural statement currently being scanned. */
   proceduralKind?: ProceduralKind;
+  /** Id of the procedural block currently being scanned. */
+  procId?: number;
   /** Nearest enclosing generate construct label, if any. */
   generate?: string;
   /** True when the enclosing generate is a conditional branch. */
@@ -645,6 +647,8 @@ export class Parser {
   private scopeKinds = new Map<string, ModuleKind>();
   /** `import` statements at file scope: what every module in the file borrows. */
   private fileImports: ImportDecl[] = [];
+  /** Monotonic id for procedural blocks, used to recognise reads in the same block. */
+  private procSeq = 0;
 
   parse(file: string, source: string): ParseResult {
     const t0 = Date.now();
@@ -655,6 +659,7 @@ export class Parser {
     this.fileTypedefs = [];
     this.fileTypedefRefs = [];
     this.fileImports = [];
+    this.procSeq = 0;
     this.scopeNames = new Set();
     this.toks = tokenize(source).filter((t) => t.kind !== 'comment');
     this.collectScopeNames();
@@ -3016,7 +3021,7 @@ export class Parser {
             : keyword === 'initial' ? 'initial'
               : keyword === 'final' ? 'final'
                 : hasEdge ? 'ff' : 'comb';
-    const procCtx: ParseContext = { ...ctx, inProcedural: true, proceduralKind };
+    const procCtx: ParseContext = { ...ctx, inProcedural: true, proceduralKind, procId: ++this.procSeq };
     let bodyEnd: number;
     if (toks[k]?.text === 'begin' || toks[k]?.text === 'fork') {
       const close = matchBlock(toks, k, c.end);
@@ -3048,20 +3053,28 @@ export class Parser {
    * at all and the nets view called it unused, which is the mistake this view
    * exists to catch.
    */
-  private skipCondition(c: Cursor, mod?: ModuleDef): void {
+  private skipCondition(c: Cursor, mod?: ModuleDef, procId?: number): void {
     if (c.at('(')) {
       const close = matchBracket(this.toks, c.pos, c.end);
       if (mod && close > c.pos) {
-        this.addReads(this.toks.slice(c.pos + 1, close), mod, 'condition');
+        this.addReads(this.toks.slice(c.pos + 1, close), mod, 'condition', procId);
       }
       c.pos = close > 0 ? close + 1 : c.end;
     }
   }
 
   /** Read every name in `tokens` and record it on `mod` under `context`. */
-  private addReads(tokens: Token[], mod: ModuleDef, context: 'event' | 'condition' | 'generate'): void {
+  private addReads(
+    tokens: Token[],
+    mod: ModuleDef,
+    context: 'event' | 'condition' | 'generate',
+    procId?: number,
+  ): void {
     for (const ref of this.collectRefs(tokens, false)) {
       ref.context = context;
+      if (procId !== undefined) {
+        ref.procId = procId;
+      }
       mod.refs.push(ref);
     }
   }
@@ -3088,7 +3101,7 @@ export class Parser {
         }
       }
       if (i > 0) {
-        this.addReads(toks.slice(it.from, it.to), mod, 'condition');
+        this.addReads(toks.slice(it.from, it.to), mod, 'condition', ctx.procId);
       }
     }
     c.pos = close > 0 ? close + 1 : c.end;
@@ -3112,7 +3125,7 @@ export class Parser {
     while (k < close && toks[k].text !== '[') {
       k++;
     }
-    this.addReads(toks.slice(c.pos + 1, k), mod, 'condition');
+    this.addReads(toks.slice(c.pos + 1, k), mod, 'condition', ctx.procId);
     while (k < close) {
       if (toks[k].text !== '[') {
         k++;
@@ -3230,7 +3243,7 @@ export class Parser {
         const close = matchBlock(toks, c.pos, c.end);
         // Skip `case (sel)` so the branches start at their labels.
         const sub = new Cursor(toks, c.pos + 1, close);
-        this.skipCondition(sub, mod);
+        this.skipCondition(sub, mod, ctx.procId);
         // `endcase` follows the last branch; assignments live in the branches.
         this.scanProcedural(sub, mod, ctx);
         c.pos = Math.min(close + 1, c.end);
@@ -3247,7 +3260,7 @@ export class Parser {
         } else if (t.text === 'foreach') {
           this.parseForeachHeader(c, mod, ctx);
         } else if (t.text !== 'do' && t.text !== 'forever' && t.text !== 'else') {
-          this.skipCondition(c, mod);
+          this.skipCondition(c, mod, ctx.procId);
         }
         if (!c.done) {
           // The child cursor is mutated in place, so afterwards the parent knows
@@ -3275,7 +3288,7 @@ export class Parser {
       }
       if (t.kind === 'keyword' && WAIT_KEYWORDS.has(t.text)) {
         c.pos++;
-        this.skipCondition(c, mod);
+        this.skipCondition(c, mod, ctx.procId);
         continue;
       }
       // `logic t;` inside an `always` block declares a variable of the module:
@@ -3291,16 +3304,27 @@ export class Parser {
       let end = this.statementEnd(c);
       const eq = this.findFirstAssignOp(start, end);
       if (eq >= 0) {
+        const lhs = this.collectRefs(toks.slice(start, eq), true);
+        const rhs = this.collectRefs(toks.slice(eq + 1, end), false);
+        if (ctx.procId !== undefined) {
+          for (const ref of [...lhs, ...rhs]) {
+            ref.procId = ctx.procId;
+          }
+        }
         const site: AssignSite = {
-          lhs: this.collectRefs(toks.slice(start, eq), true),
-          rhs: this.collectRefs(toks.slice(eq + 1, end), false),
+          lhs,
+          rhs,
           lhsText: prettyJoin(toks.slice(start + 1, trimSemi(toks, start + 1, eq))),
           rhsText: prettyJoin(toks.slice(eq + 1, trimSemi(toks, eq + 1, end))),
           range: rangeOf(toks, start, end),
           isAlias: false,
           inAlways: true,
+          nonblocking: toks[eq]?.text === '<=',
           proceduralKind: ctx.proceduralKind,
         };
+        if (ctx.procId !== undefined) {
+          site.procId = ctx.procId;
+        }
         if (site.lhs.length === 1 && site.lhs[0].pathSuffix === '') {
           site.junction = site.lhs[0].name;
         }
