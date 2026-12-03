@@ -2558,6 +2558,7 @@ export class Parser {
       isLocal = toks[i].text === 'localparam';
       i++;
     }
+    const isType = toks[i]?.kind === 'keyword' && toks[i].text === 'type';
     // The scope of the parameters seen so far, so a default can be written in
     // terms of an earlier one: `parameter int W = 8, L = W * 2`. Without it
     // `L` had no value, so its width, its hover text and any port range that
@@ -2570,15 +2571,45 @@ export class Parser {
     if (mod) {
       mod.refs.push(...parsed.typeRefs);
     }
+    let typeValue: DataType | undefined;
+    if (isType) {
+      const eq = this.findTopLevel(i, to, '=');
+      if (eq >= 0) {
+        typeValue = this.parseTypeExpression(eq + 1, to, ctx);
+      }
+    }
     return {
       name: parsed.name,
       dataType: parsed.dataType,
       value: parsed.init,
       isLocal,
-      isType: parsed.dataType.t === 'user',
+      isType,
+      typeValue,
       range: rangeOf(toks, from, to),
       nameRange: parsed.nameTok.range,
     };
+  }
+
+  private parseTypeExpression(from: number, to: number, ctx: ParseContext): DataType | undefined {
+    if (from >= to) {
+      return undefined;
+    }
+    const parsed = this.parseTypeAndNameInner(from, to, ctx, false);
+    if (!parsed) {
+      return undefined;
+    }
+    let type = parsed.dataType;
+    if (type.t === 'unknown' && parsed.name) {
+      const qualified = qualifiedNameAt(this.toks, from, to);
+      type = { t: 'user', name: qualified.text || parsed.name };
+    }
+    if (type.t === 'unknown') {
+      return undefined;
+    }
+    if (parsed.packedDims.length > 0) {
+      type = { t: 'array', elem: type, dims: parsed.packedDims };
+    }
+    return type;
   }
 
   private parseParamStatement(c: Cursor, mod: ModuleDef, ctx: ParseContext): boolean {
@@ -2635,6 +2666,11 @@ export class Parser {
     if (mod.decls.some((d) => d.name === name && d.kind === 'typedef')) {
       return true;
     }
+    // A type parameter is a type name for declarations after it, just like a
+    // typedef: `parameter type T = ...; T x;`.
+    if (mod.params.some((p) => p.name === name && p.isType)) {
+      return true;
+    }
     if (this.fileTypedefs.some((d) => d.name === name)) {
       return true;
     }
@@ -2650,7 +2686,9 @@ export class Parser {
       const pkg = name.slice(0, sep);
       const type = name.slice(sep + 2);
       return this.modules.some(
-        (m) => m.name === pkg && m.decls.some((d) => d.name === type && d.kind === 'typedef'),
+        (m) => m.name === pkg &&
+          (m.decls.some((d) => d.name === type && d.kind === 'typedef') ||
+            m.params.some((p) => p.name === type && p.isType)),
       );
     }
     return this.modules.some(

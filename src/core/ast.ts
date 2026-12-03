@@ -165,6 +165,12 @@ export interface ParamDecl {
   generate?: string;
   /** `parameter type T = int;` */
   isType: boolean;
+  /**
+   * For a type parameter, the type on the right of `=`: the `logic [WIDTH-1:0]`
+   * in `parameter type T = logic [WIDTH-1:0]`. Kept separately because a type
+   * parameter has no value of its own for `value`.
+   */
+  typeValue?: DataType;
   range: Range;
   nameRange: Range;
   /**
