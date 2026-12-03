@@ -4,7 +4,13 @@ import * as vscode from 'vscode';
 import type { ModuleDef } from '../core/ast';
 import { buildHierarchy } from '../core/hierarchy';
 import type { TopCandidate } from '../core/index';
-import { collectResourceReport, renderResourceCsv } from '../core/resources';
+import {
+  collectRegisterDetailReport,
+  collectResourceReport,
+  renderRegisterDetailCsv,
+  renderResourceCsv,
+} from '../core/resources';
+import type { RegisterDetailReport, ResourceReport } from '../core/resources';
 import type { IndexService } from './indexService';
 import { selectionAt } from './providers';
 
@@ -50,7 +56,9 @@ function folderFor(target: ResourceTarget): vscode.Uri {
   return workspace ?? vscode.Uri.file(path.dirname(target.file));
 }
 
-export async function exportResourceStats(svc: IndexService): Promise<void> {
+type ExportMode = 'summary' | 'details';
+
+async function exportResourceCsv(svc: IndexService, mode: ExportMode): Promise<void> {
   const target = await resolveTarget(svc);
   if (!target) {
     return;
@@ -65,11 +73,21 @@ export async function exportResourceStats(svc: IndexService): Promise<void> {
     void vscode.window.showErrorMessage(`HDL: could not build a hierarchy for ${target.def.name}.`);
     return;
   }
-  const report = collectResourceReport(svc.index, built.root);
-  const csv = renderResourceCsv(report, { displayFile: (file) => svc.relFile(file) });
+  const displayFile = (file: string): string => svc.relFile(file);
+  let report: ResourceReport | RegisterDetailReport;
+  let csv: string;
+  if (mode === 'details') {
+    report = collectRegisterDetailReport(svc.index, built.root);
+    csv = renderRegisterDetailCsv(report, { displayFile });
+  } else {
+    report = collectResourceReport(svc.index, built.root);
+    csv = renderResourceCsv(report, { displayFile });
+  }
+  const noun = mode === 'details' ? 'register details' : 'resource statistics';
+  const stem = mode === 'details' ? 'registers' : 'resources';
   const destination = await vscode.window.showSaveDialog({
-    title: `HDL: save resource statistics for ${target.def.name}`,
-    defaultUri: vscode.Uri.joinPath(folderFor(target), `${target.def.name}-resources.csv`),
+    title: `HDL: save ${noun} for ${target.def.name}`,
+    defaultUri: vscode.Uri.joinPath(folderFor(target), `${target.def.name}-${stem}.csv`),
     filters: { 'CSV file': ['csv'] },
     saveLabel: 'Save CSV',
   });
@@ -93,4 +111,12 @@ export async function exportResourceStats(svc: IndexService): Promise<void> {
   void vscode.window.showInformationMessage(
     `HDL: wrote ${svc.relFile(destination.fsPath)} · ${totals.registers} registers, ${totals.bits} bits including submodules${suffix}`,
   );
+}
+
+export async function exportResourceStats(svc: IndexService): Promise<void> {
+  await exportResourceCsv(svc, 'summary');
+}
+
+export async function exportRegisterDetails(svc: IndexService): Promise<void> {
+  await exportResourceCsv(svc, 'details');
 }

@@ -394,6 +394,11 @@
         "category": "HDL"
       },
       {
+        "command": "hdl.connectView.exportRegisterDetails",
+        "title": "HDL: Export Register Details (CSV)",
+        "category": "HDL"
+      },
+      {
         "command": "hdl.connectView.openSurferWaveform",
         "title": "HDL: Open Waveform in Surfer Waveform Viewer"
       },
@@ -506,6 +511,11 @@
           "command": "hdl.connectView.exportResourceStats",
           "when": "editorLangId == verilog || editorLangId == systemverilog",
           "group": "hdl@10"
+        },
+        {
+          "command": "hdl.connectView.exportRegisterDetails",
+          "when": "editorLangId == verilog || editorLangId == systemverilog",
+          "group": "hdl@11"
         },
         {
           "command": "hdl.connectView.showGraphForSelection",
