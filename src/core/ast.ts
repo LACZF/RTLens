@@ -387,6 +387,9 @@ export interface ParamOverride {
 // Continuous assignments
 // ---------------------------------------------------------------------------
 
+/** The procedural form that produced an assignment. */
+export type ProceduralKind = 'ff' | 'comb' | 'latch' | 'initial' | 'final';
+
 export interface AssignSite {
   lhs: RefSite[];
   rhs: RefSite[];
@@ -405,6 +408,12 @@ export interface AssignSite {
   junction?: string;
   isAlias: boolean;
   inAlways: boolean;
+  /**
+   * Block form for a procedural assignment. Continuous assigns leave it
+   * undefined. `always @(posedge ...)` and `always_ff` are `ff`,
+   * `always_latch` is `latch`, and combinational process forms are `comb`.
+   */
+  proceduralKind?: ProceduralKind;
   /**
    * Inside a function or task body, where every name is an automatic variable
    * of one call rather than a signal of the module. No net, no graph edge.

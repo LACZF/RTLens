@@ -29,6 +29,7 @@ import type {
   PortConn,
   PortDecl,
   PortDir,
+  ProceduralKind,
   RefSite,
   SymbolId,
   ValueRange,
@@ -473,6 +474,8 @@ interface ParseContext {
   scope: MapScope;
   /** True while inside always/initial/final - suppresses instantiation detection. */
   inProcedural: boolean;
+  /** Block form of the procedural statement currently being scanned. */
+  proceduralKind?: ProceduralKind;
   /** Nearest enclosing generate construct label, if any. */
   generate?: string;
   /** True when the enclosing generate is a conditional branch. */
@@ -2978,6 +2981,8 @@ export class Parser {
    */
   private parseProcedural(c: Cursor, mod: ModuleDef, ctx: ParseContext): boolean {
     const toks = this.toks;
+    const keyword = toks[c.pos]?.text ?? 'always';
+    let hasEdge = false;
     let k = c.pos + 1;
     // `always @ (posedge clk or negedge rst)` / `always @*` / `always_comb`
     if (toks[k]?.text === '@') {
@@ -2988,6 +2993,12 @@ export class Parser {
         // a clock that nothing drives looks unused, which is exactly the mistake
         // this view is meant to catch.
         if (close > k) {
+          for (let i = k + 1; i < close; i++) {
+            const text = toks[i].text;
+            if (text === 'posedge' || text === 'negedge' || text === 'edge') {
+              hasEdge = true;
+            }
+          }
           for (const ref of this.collectRefs(toks.slice(k + 1, close), false)) {
             ref.context = 'event';
             mod.refs.push(ref);
@@ -2998,18 +3009,24 @@ export class Parser {
         k++;
       }
     }
+    const proceduralKind: ProceduralKind =
+      keyword === 'always_ff' ? 'ff'
+        : keyword === 'always_latch' ? 'latch'
+          : keyword === 'always_comb' ? 'comb'
+            : keyword === 'initial' ? 'initial'
+              : keyword === 'final' ? 'final'
+                : hasEdge ? 'ff' : 'comb';
+    const procCtx: ParseContext = { ...ctx, inProcedural: true, proceduralKind };
     let bodyEnd: number;
     if (toks[k]?.text === 'begin' || toks[k]?.text === 'fork') {
       const close = matchBlock(toks, k, c.end);
-      this.scanProcedural(new Cursor(toks, k + 1, close > k ? close : c.end), mod,
-        { ...ctx, inProcedural: true });
+      this.scanProcedural(new Cursor(toks, k + 1, close > k ? close : c.end), mod, procCtx);
       bodyEnd = Math.max(close, k);
     } else {
       // A single statement (or a bare `if`/`for` chain).
       const probe = new Cursor(toks, k, c.end);
       bodyEnd = this.statementEnd(probe);
-      this.scanProcedural(new Cursor(toks, k, Math.max(bodyEnd, k + 1)), mod,
-        { ...ctx, inProcedural: true });
+      this.scanProcedural(new Cursor(toks, k, Math.max(bodyEnd, k + 1)), mod, procCtx);
       bodyEnd = Math.max(bodyEnd, k);
     }
     // `statementEnd` reports a statement that ended in `;` as already past it,
@@ -3274,6 +3291,7 @@ export class Parser {
           range: rangeOf(toks, start, end),
           isAlias: false,
           inAlways: true,
+          proceduralKind: ctx.proceduralKind,
         };
         if (site.lhs.length === 1 && site.lhs[0].pathSuffix === '') {
           site.junction = site.lhs[0].name;
