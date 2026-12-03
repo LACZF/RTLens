@@ -3196,6 +3196,14 @@ export class Parser {
         c.pos++;
         continue;
       }
+      // `unique`/`unique0`/`priority` qualify the `if`/`case` that follows.
+      // Letting the generic statement path take them folded the condition into
+      // the first assignment's LHS, so a combinational control signal looked
+      // like sequential storage.
+      if (t.kind === 'keyword' && (t.text === 'unique' || t.text === 'unique0' || t.text === 'priority')) {
+        c.pos++;
+        continue;
+      }
       // `begin : name`, and a statement label, name a block: they are not
       // signals. The scan of an `always` body starts right after its `begin`,
       // so the label arrived here as the head of a statement, and both the

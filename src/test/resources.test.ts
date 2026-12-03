@@ -216,6 +216,31 @@ endmodule
   assert.equal(r.root.selfCombDepth, 2);
 });
 
+test('resources: unique and priority if conditions are reads, not storage', () => {
+  const index = indexSource(`
+module top (
+  input logic clk,
+  input logic a,
+  input logic d,
+  output logic q,
+  output logic q_priority
+);
+  logic en;
+  logic pri_en;
+
+  always_comb begin
+    en = a;
+    pri_en = ~a;
+  end
+
+  always_ff @(posedge clk) unique if (en) q <= d;
+  always_ff @(posedge clk) priority if (pri_en) q_priority <= d;
+endmodule
+`);
+  const r = report(index, 'top');
+  assert.deepEqual(r.root.self, { registers: 2, bits: 2 });
+});
+
 test('resources: continuous assignment to logic is not storage', () => {
   const index = indexSource(`
 module top (input logic a, output logic y);
