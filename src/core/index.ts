@@ -1427,10 +1427,18 @@ export class HdlIndex {
     const sep = name.lastIndexOf('::');
     if (sep >= 0) {
       const pkg = this.resolveModule(name.slice(0, sep), mod.file);
-      const hit = pkg?.decls.find((d) => d.name === name.slice(sep + 2) && d.kind === 'typedef');
+      const leaf = name.slice(sep + 2);
+      const param = pkg?.params.find((p) => p.name === leaf && p.isType);
+      if (param) {
+        return param.typeValue;
+      }
+      const hit = pkg?.decls.find((d) => d.name === leaf && d.kind === 'typedef');
       return hit?.underlying;
     }
     const hit = this.findDecl(mod, name);
+    if (hit?.kind === 'param') {
+      return hit.decl.isType ? hit.decl.typeValue : undefined;
+    }
     return hit && hit.kind === 'var' && hit.decl.kind === 'typedef' ? hit.decl.underlying : undefined;
   }
 }

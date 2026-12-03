@@ -610,11 +610,12 @@ export function rangeWidth(r: ValueRange | undefined, scope: FoldScope = EMPTY_S
   if (!r) {
     return undefined;
   }
-  // A bound is folded at parse time when the declaring scope was known. When it
-  // was not (a port range referring to a module parameter, say), fold it here
-  // against the scope the caller has.
-  const msb = r.msb.value ?? evalExpression(r.msb.raw, scope).value;
-  const lsb = r.lsb.value ?? evalExpression(r.lsb.raw, scope).value;
+  // A parse-time value is the declaration's default, which is wrong at an
+  // instance with a `#(...)` override. Evaluate the source expression in the
+  // caller's scope first, and fall back to the parsed value when it names
+  // something this scope cannot resolve.
+  const msb = evalExpression(r.msb.raw, scope).value ?? r.msb.value;
+  const lsb = evalExpression(r.lsb.raw, scope).value ?? r.lsb.value;
   if (msb === undefined || lsb === undefined) {
     return undefined;
   }

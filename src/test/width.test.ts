@@ -136,3 +136,24 @@ test('width: the fixture enum signals carry their base type width', () => {
   assert.equal(signalWidth(index, 'alu', 'op_q'), 2);
   assert.equal(signalWidth(index, 'alu', 'phase'), 2);
 });
+
+test('width: a type parameter follows the instantiated width', () => {
+  const index = new HdlIndex();
+  index.addFile('/f/sv.sv', readFileSync(path.join(FIXTURES, 'sv.sv'), 'utf8'));
+  assert.equal(signalWidth(index, 'alu', 'y'), 8);
+  assert.equal(signalWidth(index, 'soc.u_alu', 'y'), 32);
+  assert.equal(signalWidth(index, 'soc.u_alu', 'acc'), 33);
+});
+
+test('width: a type parameter declared in a package resolves through its qualifier', () => {
+  const index = freshIndex(`
+package p;
+  parameter type byte_t = logic [7:0];
+endpackage
+
+module m;
+  p::byte_t x;
+endmodule
+`);
+  assert.equal(declWidth(index, 'm', 'x'), 8);
+});

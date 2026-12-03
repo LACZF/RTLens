@@ -65,6 +65,17 @@ test('resources: chip_top aggregates the register file declared as a wire array'
   assert.deepEqual(regfile!.total, { registers: 4, bits: 32 });
 });
 
+test('resources: a type parameter follows the instantiated width', () => {
+  const index = new HdlIndex();
+  const file = path.join(ROOT, 'test', 'fixtures', 'sv.sv');
+  index.addFile(file, fs.readFileSync(file, 'utf8'));
+  const r = report(index, 'soc', file);
+  const alu = r.rows.find((row) => row.path === 'soc.u_alu');
+  assert.ok(alu);
+  assert.deepEqual(alu!.self, { registers: 4, bits: 68 });
+  assert.deepEqual(alu!.total, { registers: 4, bits: 68 });
+});
+
 test('resources: parameter overrides change the stored width', () => {
   const index = indexSource(`
 module child #(parameter int WIDTH = 4) (input logic clk);
