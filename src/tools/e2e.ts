@@ -15,7 +15,12 @@ import { signalUsage } from '../core/nets';
 import { databaseStats, hashText, updateDatabase, type FileInput } from '../core/relations';
 import { buildModuleTopology, buildTopologyTree } from '../core/topology';
 import { renderFrameSvg, renderFramesSvg, topologyFileNames, type FrameInput } from '../core/topologySvg';
-import { collectResourceReportFor, renderResourceCsv } from '../core/resources';
+import {
+  collectRegisterDetailReportFor,
+  collectResourceReportFor,
+  renderRegisterDetailCsv,
+  renderResourceCsv,
+} from '../core/resources';
 import { makeLiteManifest } from './build-lite';
 
 const FIXTURES = path.resolve(__dirname, '../../test/fixtures');
@@ -516,6 +521,59 @@ console.log('\n[13] resource statistics');
       'CSV carries the totals row',
       renderResourceCsv(report).includes('chip_top,chip_top,'),
     );
+
+    const detail = collectRegisterDetailReportFor(index, 'chip_top', path.join(FIXTURES, 'lib', 'chip_top.v'));
+    checkTrue('detail report for chip_top', !!detail);
+    if (detail) {
+      check('detail totals equal summary', detail.totals, report.totals);
+      check(
+        'detail module summaries',
+        detail.rows
+          .filter((row) => row.rowKind === 'module')
+          .map((row) => `${row.path}:${row.registers}:${row.bits}:${row.totalRegisters}:${row.totalRegisterBits}`),
+        [
+          'chip_top:0:0:7:38',
+          'chip_top.u_ctrl:3:6:3:6',
+          'chip_top.u_dpath:0:0:4:32',
+          'chip_top.u_dpath.u_adder:0:0:0:0',
+          'chip_top.u_dpath.u_regfile:4:32:4:32',
+        ],
+      );
+      check('detail row count', detail.rows.length, 9);
+      check(
+        'detail control declarations',
+        detail.rows
+          .flatMap((row) => (row.rowKind === 'register' && row.path === 'chip_top.u_ctrl' ? [row] : []))
+          .map((row) => `${row.declaration}:${row.bits}`),
+        ['state:2', 'cycle:3', 'busy:1'],
+      );
+      check(
+        'detail register-file declaration',
+        detail.rows
+          .flatMap((row) => (row.rowKind === 'register' && row.path === 'chip_top.u_dpath.u_regfile' ? [row] : []))
+          .map((row) => `${row.declaration}:${row.bits}`),
+        ['regs:32'],
+      );
+      const detailCsv = renderRegisterDetailCsv(detail);
+      check(
+        'detail CSV columns',
+        detailCsv.split('\n')[0],
+        'path,module,file,depth,status,self_registers,self_register_bits,submodule_registers,submodule_register_bits,total_registers,total_register_bits,self_comb_depth,submodule_comb_depth,total_comb_depth,instances,missing_modules',
+      );
+      const detailLines = detailCsv.trimEnd().split('\n');
+      check('detail CSV row count', detailLines.length, 10);
+      checkTrue('detail CSV names the memory signal', detailCsv.includes('chip_top.u_dpath.u_regfile.regs,'));
+      const rootRow = detailLines.find((line) => line.startsWith('chip_top,'));
+      check('detail CSV root summary', rootRow?.split(',').slice(5, 11), ['0', '0', '7', '38', '7', '38']);
+      const controlRow = detailLines.find((line) => line.startsWith('chip_top.u_ctrl,'));
+      check('detail CSV control summary', controlRow?.split(',').slice(5, 11), ['3', '6', '0', '0', '3', '6']);
+      const regfileRow = detailLines.find((line) => line.startsWith('chip_top.u_dpath.u_regfile,'));
+      check('detail CSV regfile summary', regfileRow?.split(',').slice(5, 11), ['4', '32', '0', '0', '4', '32']);
+      const stateRow = detailLines.find((line) => line.startsWith('chip_top.u_ctrl.state,'));
+      check('detail CSV state follows control summary', stateRow?.split(',').slice(5, 11), ['1', '2', '0', '0', '3', '6']);
+      const regsRow = detailLines.find((line) => line.startsWith('chip_top.u_dpath.u_regfile.regs,'));
+      check('detail CSV regs follows regfile summary', regsRow?.split(',').slice(5, 11), ['1', '32', '0', '0', '4', '32']);
+    }
   }
 }
 

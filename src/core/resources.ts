@@ -14,7 +14,18 @@
  * returns rows plus CSV text, with no `vscode` import.
  */
 
-import type { AssignSite, DataType, HierarchyNode, ModuleDef, PortDecl, RefSite, ValueRange, VarDecl } from './ast';
+import type {
+  AssignSite,
+  DataType,
+  HierarchyNode,
+  ModuleDef,
+  PortDecl,
+  Range,
+  RefSite,
+  ValueRange,
+  VarDecl,
+  VarKind,
+} from './ast';
 import type { FoldScope } from './fold';
 import { evalExpression, typeWidth } from './fold';
 import { buildHierarchy, paramScopeForPath } from './hierarchy';
@@ -66,6 +77,59 @@ export interface ResourceReport {
   hasCycles: boolean;
 }
 
+export type RegisterOrigin = 'decl' | 'port';
+
+export interface RegisterDetailBase {
+  /** Dotted instance path of the module; declaration rows append the signal name in CSV. */
+  path: string;
+  moduleName: string;
+  /** Module definition file. */
+  file?: string;
+  depth: number;
+  status: ResourceStatus;
+  /** Self register count in the CSV: module self count, or 1 for a declaration row. */
+  registers: number;
+  /** Self register bits in the CSV: module self bits, or declaration total bits. */
+  bits: number;
+  /** Summary columns for the containing module instance, copied from the non-detail CSV row. */
+  submoduleRegisters: number;
+  submoduleRegisterBits: number;
+  totalRegisters: number;
+  totalRegisterBits: number;
+  selfCombDepth: number;
+  submoduleCombDepth: number;
+  totalCombDepth: number;
+  instances: number;
+  missingModules: string[];
+}
+
+export interface RegisterModuleDetail extends RegisterDetailBase {
+  rowKind: 'module';
+}
+
+export interface RegisterDeclarationDetail extends RegisterDetailBase {
+  rowKind: 'register';
+  /** Declared signal name, without unpacked array indices. */
+  declaration: string;
+  origin: RegisterOrigin;
+  kind: VarKind | 'port';
+  /** One-based source line of the declaration name. */
+  line: number;
+  /** One-based source column of the declaration name. */
+  column: number;
+}
+
+export type RegisterDetail = RegisterModuleDetail | RegisterDeclarationDetail;
+
+export interface RegisterDetailReport {
+  /** Depth-first rows: each module summary followed by its storage declarations. */
+  rows: RegisterDetail[];
+  totals: ResourceCounts;
+  missingModules: string[];
+  truncated: boolean;
+  hasCycles: boolean;
+}
+
 export interface ResourceCsvOptions {
   /** Rewrite the file column, e.g. to a workspace-relative path. */
   displayFile?: (file: string) => string;
@@ -86,20 +150,25 @@ function mergeMissing(target: string[], extra: readonly string[]): void {
 }
 
 /**
- * Width of a range as seen in this parameter scope.
+ * Bounds of a range as seen in this parameter scope.
  *
- * `rangeWidth` prefers a value folded at parse time, which is the declaration's
+ * The parser prefers a value folded at parse time, which is the declaration's
  * default and therefore wrong at an instance with `#(...)` overrides. Evaluate
  * the source expression again against the effective scope first, and fall back
  * to the parse-time value when it names something this scope cannot resolve.
  */
-function rangeBits(r: ValueRange, scope: FoldScope): number | undefined {
+function rangeBounds(r: ValueRange, scope: FoldScope): { msb: number; lsb: number } | undefined {
   const msb = evalExpression(r.msb.raw, scope).value ?? r.msb.value;
   const lsb = evalExpression(r.lsb.raw, scope).value ?? r.lsb.value;
   if (msb === undefined || lsb === undefined) {
     return undefined;
   }
-  return Math.abs(msb - lsb) + 1;
+  return { msb, lsb };
+}
+
+function rangeBits(r: ValueRange, scope: FoldScope): number | undefined {
+  const bounds = rangeBounds(r, scope);
+  return bounds ? Math.abs(bounds.msb - bounds.lsb) + 1 : undefined;
 }
 
 function typeBits(dt: DataType, scope: FoldScope, seen = new Set<string>()): number | undefined {
@@ -247,19 +316,32 @@ function isRegisterPort(p: PortDecl, storage: ReadonlySet<string>): boolean {
   return storage.has(p.declName) || storage.has(p.name);
 }
 
-/** Storage declared by one module definition, in the parameter scope given. */
-export function moduleResourceCounts(index: HdlIndex, def: ModuleDef, scope?: FoldScope): ResourceCounts {
-  const foldScope = scope ?? index.scopeFor(def);
-  const storage = storageNames(def);
+interface StorageEntry {
+  declaration: string;
+  dataType: DataType;
+  packed?: readonly ValueRange[];
+  unpacked?: readonly ValueRange[];
+  origin: RegisterOrigin;
+  kind: VarKind | 'port';
+  range: Range;
+}
 
-  let total = { ...ZERO };
+function storageEntries(def: ModuleDef, storage: ReadonlySet<string>): StorageEntry[] {
+  const entries: StorageEntry[] = [];
   const counted = new Set<string>();
   for (const v of def.decls) {
     if (!isStorageDecl(v, storage)) {
       continue;
     }
-    const c = shape(v.dataType, v.packedDims, v.dims, foldScope);
-    total = add(total, c);
+    entries.push({
+      declaration: v.name,
+      dataType: v.dataType,
+      packed: v.packedDims,
+      unpacked: v.dims,
+      origin: 'decl',
+      kind: v.kind,
+      range: v.nameRange,
+    });
     counted.add(v.name);
   }
   for (const p of def.ports) {
@@ -269,12 +351,58 @@ export function moduleResourceCounts(index: HdlIndex, def: ModuleDef, scope?: Fo
     if (counted.has(p.name) || counted.has(p.declName)) {
       continue;
     }
-    const c = shape(p.dataType, p.packed, p.unpacked, foldScope);
-    total = add(total, c);
+    entries.push({
+      declaration: p.name,
+      dataType: p.dataType,
+      packed: p.packed,
+      unpacked: p.unpacked,
+      origin: 'port',
+      kind: 'port',
+      range: p.nameRange,
+    });
     counted.add(p.name);
     counted.add(p.declName);
   }
+  return entries;
+}
+
+/** Storage declared by one module definition, in the parameter scope given. */
+export function moduleResourceCounts(index: HdlIndex, def: ModuleDef, scope?: FoldScope): ResourceCounts {
+  const foldScope = scope ?? index.scopeFor(def);
+  const storage = storageNames(def);
+
+  let total = { ...ZERO };
+  for (const entry of storageEntries(def, storage)) {
+    total = add(total, shape(entry.dataType, entry.packed, entry.unpacked, foldScope));
+  }
   return total;
+}
+
+interface StorageDetail {
+  declaration: string;
+  origin: RegisterOrigin;
+  kind: VarKind | 'port';
+  bits: number;
+  line: number;
+  column: number;
+}
+
+function moduleRegisterDetails(index: HdlIndex, def: ModuleDef, scope?: FoldScope): StorageDetail[] {
+  const foldScope = scope ?? index.scopeFor(def);
+  const storage = storageNames(def);
+  const details: StorageDetail[] = [];
+  for (const entry of storageEntries(def, storage)) {
+    const counts = shape(entry.dataType, entry.packed, entry.unpacked, foldScope);
+    details.push({
+      declaration: entry.declaration,
+      origin: entry.origin,
+      kind: entry.kind,
+      bits: counts.bits,
+      line: entry.range.start.line + 1,
+      column: entry.range.start.character + 1,
+    });
+  }
+  return details;
 }
 
 /**
@@ -424,6 +552,70 @@ export function collectResourceReport(index: HdlIndex, root: HierarchyNode): Res
   };
 }
 
+/** Build a per-module and per-declaration register report from an already-expanded hierarchy. */
+export function collectRegisterDetailReport(index: HdlIndex, root: HierarchyNode): RegisterDetailReport {
+  const rootRow = buildRow(index, root, root.file);
+  const summaryRows = flatten(rootRow);
+  const rows: RegisterDetail[] = [];
+
+  for (const summary of summaryRows) {
+    rows.push({
+      rowKind: 'module',
+      path: summary.path,
+      moduleName: summary.moduleName,
+      file: summary.file,
+      depth: summary.depth,
+      status: summary.status,
+      registers: summary.self.registers,
+      bits: summary.self.bits,
+      submoduleRegisters: summary.submodules.registers,
+      submoduleRegisterBits: summary.submodules.bits,
+      totalRegisters: summary.total.registers,
+      totalRegisterBits: summary.total.bits,
+      selfCombDepth: summary.selfCombDepth,
+      submoduleCombDepth: summary.submoduleCombDepth,
+      totalCombDepth: summary.totalCombDepth,
+      instances: summary.instances,
+      missingModules: [...summary.missingModules],
+    });
+
+    const def = index.resolveModule(summary.moduleName, summary.file);
+    if (!def) {
+      continue;
+    }
+    const scope = paramScopeForPath(index, summary.path, root.file);
+    for (const detail of moduleRegisterDetails(index, def, scope)) {
+      rows.push({
+        ...detail,
+        rowKind: 'register',
+        path: summary.path,
+        moduleName: summary.moduleName,
+        file: summary.file,
+        depth: summary.depth,
+        status: summary.status,
+        registers: 1,
+        submoduleRegisters: summary.submodules.registers,
+        submoduleRegisterBits: summary.submodules.bits,
+        totalRegisters: summary.total.registers,
+        totalRegisterBits: summary.total.bits,
+        selfCombDepth: summary.selfCombDepth,
+        submoduleCombDepth: summary.submoduleCombDepth,
+        totalCombDepth: summary.totalCombDepth,
+        instances: summary.instances,
+        missingModules: [...summary.missingModules],
+      });
+    }
+  }
+
+  return {
+    rows,
+    totals: rootRow.total,
+    missingModules: rootRow.missingModules,
+    truncated: summaryRows.some((row) => row.status === 'truncated'),
+    hasCycles: summaryRows.some((row) => row.status === 'cycle'),
+  };
+}
+
 function csvCell(value: string): string {
   return /[",\n\r]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
 }
@@ -478,6 +670,49 @@ export function renderResourceCsv(report: ResourceReport, opts: ResourceCsvOptio
   return `${lines.join('\n')}\n`;
 }
 
+/**
+ * Stable register-detail CSV text, one row per module summary and storage declaration.
+ *
+ * Each module summary row is the non-detail CSV row for that instance. Its
+ * declaration rows follow immediately, with the signal name appended to the path.
+ * The two self columns come from the row: module self counts on summary rows, one
+ * and the declaration's total bits on declaration rows. All other columns are
+ * copied from the containing module's summary.
+ */
+export function renderRegisterDetailCsv(
+  report: RegisterDetailReport,
+  opts: ResourceCsvOptions = {},
+): string {
+  const lines = [CSV_HEADER.join(',')];
+  for (const row of report.rows) {
+    const path = row.rowKind === 'module' ? row.path : `${row.path}.${row.declaration}`;
+    const file = row.file ? (opts.displayFile?.(row.file) ?? row.file) : '';
+    lines.push(
+      [
+        path,
+        row.moduleName,
+        file,
+        String(row.depth),
+        row.status,
+        String(row.registers),
+        String(row.bits),
+        String(row.submoduleRegisters),
+        String(row.submoduleRegisterBits),
+        String(row.totalRegisters),
+        String(row.totalRegisterBits),
+        String(row.selfCombDepth),
+        String(row.submoduleCombDepth),
+        String(row.totalCombDepth),
+        String(row.instances),
+        row.missingModules.join('; '),
+      ]
+        .map(csvCell)
+        .join(','),
+    );
+  }
+  return `${lines.join('\n')}\n`;
+}
+
 /** Convenience wrapper for callers that have not expanded the hierarchy yet. */
 export function collectResourceReportFor(
   index: HdlIndex,
@@ -487,4 +722,15 @@ export function collectResourceReportFor(
 ): ResourceReport | undefined {
   const built = buildHierarchy(index, moduleName, opts, fromFile);
   return built ? collectResourceReport(index, built.root) : undefined;
+}
+
+/** Convenience wrapper for callers that have not expanded the hierarchy yet. */
+export function collectRegisterDetailReportFor(
+  index: HdlIndex,
+  moduleName: string,
+  fromFile?: string,
+  opts: { maxDepth?: number; maxInstances?: number } = {},
+): RegisterDetailReport | undefined {
+  const built = buildHierarchy(index, moduleName, opts, fromFile);
+  return built ? collectRegisterDetailReport(index, built.root) : undefined;
 }
