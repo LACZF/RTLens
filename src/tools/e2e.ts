@@ -498,8 +498,9 @@ console.log('\n[13] resource statistics');
   const report = collectResourceReportFor(index, 'chip_top', path.join(FIXTURES, 'lib', 'chip_top.v'));
   checkTrue('report for chip_top', !!report);
   if (report) {
-    check('total registers', report.totals.registers, 11);
-    check('total register bits', report.totals.bits, 45);
+    check('total registers', report.totals.registers, 7);
+    check('total register bits', report.totals.bits, 38);
+    check('maximum combinational depth', report.root.totalCombDepth, 2);
     check('hierarchy rows', report.rows.map((row) => row.path), [
       'chip_top',
       'chip_top.u_ctrl',

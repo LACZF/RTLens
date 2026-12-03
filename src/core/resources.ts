@@ -12,7 +12,7 @@
  * returns rows plus CSV text, with no `vscode` import.
  */
 
-import type { DataType, HierarchyNode, ModuleDef, PortDecl, ValueRange, VarDecl } from './ast';
+import type { AssignSite, DataType, HierarchyNode, ModuleDef, PortDecl, RefSite, ValueRange, VarDecl } from './ast';
 import type { FoldScope } from './fold';
 import { evalExpression, typeWidth } from './fold';
 import { buildHierarchy, paramScopeForPath } from './hierarchy';
@@ -41,6 +41,12 @@ export interface ResourceRow {
   submodules: ResourceCounts;
   /** Self plus every descendant. */
   total: ResourceCounts;
+  /** Longest combinational-assignment chain inside this module. */
+  selfCombDepth: number;
+  /** Deepest combinational-assignment chain among descendant instances. */
+  submoduleCombDepth: number;
+  /** Deepest combinational-assignment chain in this row's subtree. */
+  totalCombDepth: number;
   /** Number of descendant hierarchy nodes. */
   instances: number;
   /** Missing module names anywhere in this row's subtree, deduplicated. */
@@ -153,46 +159,46 @@ function isNonStorageType(dt: DataType): boolean {
   return dt.kind === 'real' || dt.kind === 'time' || dt.kind === 'string' || dt.kind === 'event' || dt.kind === 'chandle';
 }
 
-function isStorageDecl(v: VarDecl, writtenInAlways: ReadonlySet<string>): boolean {
+function isSequentialAssign(a: AssignSite): boolean {
+  return a.inAlways && (a.proceduralKind === 'ff' || a.proceduralKind === 'latch');
+}
+
+function isCombinationalAssign(a: AssignSite): boolean {
+  return !a.inAlways || a.proceduralKind === 'comb';
+}
+
+function localRefName(ref: RefSite): string | undefined {
+  return ref.system || ref.pathSuffix ? undefined : ref.name;
+}
+
+function isStorageDecl(v: VarDecl, sequentialWrites: ReadonlySet<string>): boolean {
   if (v.local || v.implicit) {
     return false;
   }
   if (v.kind === 'typedef' || v.kind === 'genvar' || v.kind === 'event' || v.kind === 'specparam') {
     return false;
   }
-  if (v.kind === 'reg' || v.kind === 'integer') {
-    return !isNonStorageType(v.dataType);
-  }
-  // A net is normally wiring, but a procedural block that writes it is storage
-  // in the source as written. Do not infer this from the net type alone.
-  return writtenInAlways.has(v.name) && !isNonStorageType(v.dataType);
+  return sequentialWrites.has(v.name) && !isNonStorageType(v.dataType);
 }
 
-function isRegisterPort(p: PortDecl, writtenInAlways: ReadonlySet<string>): boolean {
-  if (p.direction !== 'output' || p.isInterface) {
+function isRegisterPort(p: PortDecl, sequentialWrites: ReadonlySet<string>): boolean {
+  if (p.direction !== 'output' || p.isInterface || isNonStorageType(p.dataType)) {
     return false;
   }
-  if (p.dataType.t === 'logic') {
-    return true;
-  }
-  if (p.dataType.t === 'scalar' && p.dataType.kind === 'integer') {
-    return true;
-  }
-  // `output my_enum_t q` is a variable when the body writes it procedurally.
-  return writtenInAlways.has(p.declName) || writtenInAlways.has(p.name);
+  return sequentialWrites.has(p.declName) || sequentialWrites.has(p.name);
 }
 
 /** Storage declared by one module definition, in the parameter scope given. */
 export function moduleResourceCounts(index: HdlIndex, def: ModuleDef, scope?: FoldScope): ResourceCounts {
   const foldScope = scope ?? index.scopeFor(def);
-  const writtenInAlways = new Set<string>();
+  const sequentialWrites = new Set<string>();
   for (const a of def.assigns) {
-    if (!a.inAlways || a.local) {
+    if (!isSequentialAssign(a) || a.local) {
       continue;
     }
     for (const lhs of a.lhs) {
       if (!lhs.pathSuffix) {
-        writtenInAlways.add(lhs.name);
+        sequentialWrites.add(lhs.name);
       }
     }
   }
@@ -200,7 +206,7 @@ export function moduleResourceCounts(index: HdlIndex, def: ModuleDef, scope?: Fo
   let total = { ...ZERO };
   const counted = new Set<string>();
   for (const v of def.decls) {
-    if (!isStorageDecl(v, writtenInAlways)) {
+    if (!isStorageDecl(v, sequentialWrites)) {
       continue;
     }
     const c = shape(v.dataType, v.packedDims, v.dims, foldScope);
@@ -208,7 +214,7 @@ export function moduleResourceCounts(index: HdlIndex, def: ModuleDef, scope?: Fo
     counted.add(v.name);
   }
   for (const p of def.ports) {
-    if (!isRegisterPort(p, writtenInAlways)) {
+    if (!isRegisterPort(p, sequentialWrites)) {
       continue;
     }
     if (counted.has(p.name) || counted.has(p.declName)) {
@@ -220,6 +226,66 @@ export function moduleResourceCounts(index: HdlIndex, def: ModuleDef, scope?: Fo
     counted.add(p.declName);
   }
   return total;
+}
+
+/**
+ * Longest chain of combinational assignments in one module definition.
+ *
+ * Registers and latches are boundaries, so clocked assignments do not extend
+ * the chain. The result counts assignment stages, not gate delays.
+ */
+export function moduleCombDepth(def: ModuleDef): number {
+  const drivers = new Map<string, AssignSite[]>();
+  for (const a of def.assigns) {
+    if (!isCombinationalAssign(a) || a.local) {
+      continue;
+    }
+    for (const lhs of a.lhs) {
+      const name = localRefName(lhs);
+      if (!name) {
+        continue;
+      }
+      const list = drivers.get(name);
+      if (list) {
+        list.push(a);
+      } else {
+        drivers.set(name, [a]);
+      }
+    }
+  }
+
+  const memo = new Map<string, number>();
+  const visiting = new Set<string>();
+  const depthOf = (name: string): number => {
+    const cached = memo.get(name);
+    if (cached !== undefined) {
+      return cached;
+    }
+    if (visiting.has(name)) {
+      return 0;
+    }
+    visiting.add(name);
+    let depth = 0;
+    for (const a of drivers.get(name) ?? []) {
+      let input = 0;
+      for (const ref of a.rhs) {
+        const rhs = localRefName(ref);
+        if (rhs && rhs !== name) {
+          input = Math.max(input, depthOf(rhs));
+        }
+      }
+      depth = Math.max(depth, input + 1);
+    }
+    visiting.delete(name);
+    memo.set(name, depth);
+    return depth;
+  };
+
+  let max = 0;
+  for (const name of drivers.keys()) {
+    max = Math.max(max, depthOf(name));
+  }
+  return max;
 }
 
 function statusOf(node: HierarchyNode): ResourceStatus {
@@ -238,13 +304,16 @@ function statusOf(node: HierarchyNode): ResourceStatus {
 function buildRow(index: HdlIndex, node: HierarchyNode, rootFile?: string): ResourceRow {
   const def = index.resolveModule(node.moduleName, node.file);
   const self = def ? moduleResourceCounts(index, def, paramScopeForPath(index, node.path, rootFile)) : { ...ZERO };
+  const selfCombDepth = def ? moduleCombDepth(def) : 0;
   const children = (node.children ?? []).map((child) => buildRow(index, child, rootFile));
 
   let submodules = { ...ZERO };
+  let submoduleCombDepth = 0;
   let instances = 0;
   const missingModules: string[] = [];
   for (const child of children) {
     submodules = add(submodules, child.total);
+    submoduleCombDepth = Math.max(submoduleCombDepth, child.totalCombDepth);
     instances += 1 + child.instances;
     mergeMissing(missingModules, child.missingModules);
   }
@@ -261,6 +330,9 @@ function buildRow(index: HdlIndex, node: HierarchyNode, rootFile?: string): Reso
     self,
     submodules,
     total: add(self, submodules),
+    selfCombDepth,
+    submoduleCombDepth,
+    totalCombDepth: Math.max(selfCombDepth, submoduleCombDepth),
     instances,
     missingModules,
     children,
@@ -305,6 +377,9 @@ const CSV_HEADER = [
   'submodule_register_bits',
   'total_registers',
   'total_register_bits',
+  'self_comb_depth',
+  'submodule_comb_depth',
+  'total_comb_depth',
   'instances',
   'missing_modules',
 ];
@@ -327,6 +402,9 @@ export function renderResourceCsv(report: ResourceReport, opts: ResourceCsvOptio
         String(row.submodules.bits),
         String(row.total.registers),
         String(row.total.bits),
+        String(row.selfCombDepth),
+        String(row.submoduleCombDepth),
+        String(row.totalCombDepth),
         String(row.instances),
         row.missingModules.join('; '),
       ]

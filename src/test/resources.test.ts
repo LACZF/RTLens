@@ -37,11 +37,11 @@ function report(index: HdlIndex, moduleName: string, fromFile?: string): Resourc
   return result;
 }
 
-test('resources: control self counts include output and internal regs', () => {
+test('resources: control counts only clocked state, not its combinational outputs', () => {
   const index = indexFixtures();
   const r = report(index, 'control', path.join(FIXTURES, 'control.v'));
-  assert.deepEqual(r.root.self, { registers: 7, bits: 13 });
-  assert.deepEqual(r.root.total, { registers: 7, bits: 13 });
+  assert.deepEqual(r.root.self, { registers: 3, bits: 6 });
+  assert.deepEqual(r.root.total, { registers: 3, bits: 6 });
   assert.equal(r.root.instances, 0);
   assert.deepEqual(r.missingModules, []);
 });
@@ -49,7 +49,7 @@ test('resources: control self counts include output and internal regs', () => {
 test('resources: chip_top aggregates the register file declared as a wire array', () => {
   const index = indexFixtures();
   const r = report(index, 'chip_top', path.join(FIXTURES, 'chip_top.v'));
-  assert.deepEqual(r.totals, { registers: 11, bits: 45 });
+  assert.deepEqual(r.totals, { registers: 7, bits: 38 });
   assert.equal(r.root.instances, 4);
   assert.deepEqual(r.root.self, { registers: 0, bits: 0 });
 
@@ -107,9 +107,13 @@ endmodule
 
 test('resources: unpacked dimensions count elements, packed dimensions count bits', () => {
   const index = indexSource(`
-module top;
+module top (input logic clk);
   reg [7:0] mem [0:3];
   logic [3:0][7:0] packed_bus;
+  always_ff @(posedge clk) begin
+    mem[0] <= '0;
+    packed_bus <= '0;
+  end
 endmodule
 `);
   const r = report(index, 'top');
@@ -166,9 +170,93 @@ endmodule
   const lines = csv.trimEnd().split('\n');
   assert.equal(
     lines[0],
-    'path,module,file,depth,status,self_registers,self_register_bits,submodule_registers,submodule_register_bits,total_registers,total_register_bits,instances,missing_modules',
+    'path,module,file,depth,status,self_registers,self_register_bits,submodule_registers,submodule_register_bits,total_registers,total_register_bits,self_comb_depth,submodule_comb_depth,total_comb_depth,instances,missing_modules',
   );
-  assert.deepEqual(lines[1], 'top,top,resources.sv,0,ok,0,0,1,1,1,1,2,missing');
-  assert.equal(lines[2], 'top.u_child,child,resources.sv,1,ok,1,1,0,0,1,1,0,');
-  assert.equal(lines[3], 'top.u_missing,missing,resources.sv,1,miss,0,0,0,0,0,0,0,missing');
+  assert.deepEqual(lines[1], 'top,top,resources.sv,0,ok,0,0,1,1,1,1,0,0,0,2,missing');
+  assert.equal(lines[2], 'top.u_child,child,resources.sv,1,ok,1,1,0,0,1,1,0,0,0,0,');
+  assert.equal(lines[3], 'top.u_missing,missing,resources.sv,1,miss,0,0,0,0,0,0,0,0,0,0,missing');
+});
+
+test('resources: SystemVerilog logic and reg count only sequential state', () => {
+  const index = indexSource(`
+module top (
+  input logic clk,
+  input logic a,
+  input logic b,
+  output logic y,
+  output logic q,
+  output logic latch_q
+);
+  logic comb;
+  logic seq;
+  logic unused;
+  reg comb_reg;
+  reg seq_reg;
+
+  always_comb begin
+    comb = a & b;
+    comb_reg = a | b;
+    y = comb;
+  end
+
+  always @(a or b) comb_reg = a ^ b;
+
+  always_latch if (a) latch_q <= b;
+
+  always_ff @(posedge clk) begin
+    seq <= a;
+    seq_reg <= b;
+    q <= seq;
+  end
+endmodule
+`);
+  const r = report(index, 'top');
+  assert.deepEqual(r.root.self, { registers: 4, bits: 4 });
+  assert.deepEqual(r.root.total, { registers: 4, bits: 4 });
+  assert.equal(r.root.selfCombDepth, 2);
+});
+
+test('resources: continuous assignment to logic is not storage', () => {
+  const index = indexSource(`
+module top (input logic a, output logic y);
+  logic t;
+  assign t = a;
+  assign y = t;
+endmodule
+`);
+  const r = report(index, 'top');
+  assert.deepEqual(r.root.self, { registers: 0, bits: 0 });
+  assert.equal(r.root.selfCombDepth, 2);
+});
+
+test('resources: combinational depth is the longest assignment chain', () => {
+  const index = indexSource(`
+module top (input logic a, input logic b, input logic c, output logic y);
+  logic t, u;
+  assign t = a & b;
+  assign u = t | c;
+  assign y = u;
+endmodule
+`);
+  const r = report(index, 'top');
+  assert.equal(r.root.selfCombDepth, 3);
+  assert.equal(r.root.totalCombDepth, 3);
+});
+
+test('resources: hierarchy depth is the deepest combinational chain in the subtree', () => {
+  const index = indexSource(`
+module top (input logic a, output logic y);
+  child u_child (.a(a), .y(y));
+endmodule
+
+module child (input logic a, output logic y);
+  logic t;
+  assign t = ~a;
+  assign y = t;
+endmodule
+`);
+  const r = report(index, 'top');
+  assert.equal(r.root.selfCombDepth, 0);
+  assert.equal(r.root.submoduleCombDepth, 2);
+  assert.equal(r.root.totalCombDepth, 2);
 });
