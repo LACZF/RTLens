@@ -228,6 +228,14 @@ export function registerBlockCompletions(context: vscode.ExtensionContext): void
   context.subscriptions.push(
     vscode.languages.registerCompletionItemProvider({ language: 'verilog' }, provider),
     vscode.languages.registerCompletionItemProvider({ language: 'systemverilog' }, provider),
-    vscode.commands.registerCommand('type', typeHandler),
   );
+  // `type` is a well-known command that other extensions (notably VSCodeVim)
+  // also intercept. Registering it twice throws "command 'type' already
+  // exists"; when that command is already taken, keep the completion provider
+  // and simply skip Enter auto-close instead of failing activation.
+  try {
+    context.subscriptions.push(vscode.commands.registerCommand('type', typeHandler));
+  } catch {
+    // Another extension owns `type`; block close-on-Enter is unavailable.
+  }
 }

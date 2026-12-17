@@ -180,3 +180,24 @@ test('enter keeps an existing close below', async () => {
   const result = await pressEnterAfter('  begin', '  ', '  end');
   assert.deepEqual(result.lines, ['  begin', '  ', '  end']);
 });
+
+test('block completion: another owner of the type command does not break activation', async () => {
+  const { registerBlockCompletions } = await import('../vscode/blockCompletion');
+  const commands = vscode.commands as unknown as {
+    registerCommand: (id: string, fn: (...args: unknown[]) => unknown) => { dispose(): void };
+  };
+  const original = commands.registerCommand;
+  commands.registerCommand = (id: string) => {
+    if (id === 'type') throw new Error("command 'type' already exists");
+    return { dispose() {} };
+  };
+  try {
+    const subscriptions: { dispose(): void }[] = [];
+    assert.doesNotThrow(() =>
+      registerBlockCompletions({ subscriptions } as unknown as vscodeApi.ExtensionContext),
+    );
+    assert.equal(subscriptions.length, 2);
+  } finally {
+    commands.registerCommand = original;
+  }
+});
